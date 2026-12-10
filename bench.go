@@ -42,8 +42,11 @@ func runBench(reg *Registry, home string, args []string) error {
 
 func benchChat() (float64, error) {
 	body, _ := json.Marshal(map[string]any{
-		"messages":   []any{map[string]string{"role": "user", "content": "Write a short story about a lighthouse keeper."}},
-		"max_tokens": 256,
+		// Same workload as the measurements in PLAN.md: code prompt, thinking off.
+		"messages":             []any{map[string]string{"role": "user", "content": "Write a Python function that parses an ISO 8601 date string without using datetime, with a short explanation."}},
+		"max_tokens":           300,
+		"reasoning_effort":     "none",
+		"chat_template_kwargs": map[string]bool{"enable_thinking": false},
 	})
 	t0 := time.Now()
 	c := http.Client{Timeout: 5 * time.Minute}

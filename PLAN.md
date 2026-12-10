@@ -1,6 +1,6 @@
 # Plan: `lai`, a local AI CLI
 
-Status: for review. Replaces the hand-made scripts from the first setup
+Status: implemented (see README for usage). Replaces the hand-made scripts from the first setup
 (`~/.local/bin/qwen4-serve`, `comfyui-serve`, `qimg`, `~/ComfyUI/user/scripts/qimg.py`).
 
 ## Goal
