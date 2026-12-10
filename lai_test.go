@@ -1,0 +1,256 @@
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+func testRegistry(t *testing.T) *Registry {
+	t.Helper()
+	home := t.TempDir() // no ~/.config/lai override there, so the embedded models.toml is used
+	r, err := LoadRegistry(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestRegistryExpandsHomeAndDest(t *testing.T) {
+	home := t.TempDir()
+	r, _ := LoadRegistry(home)
+	c := r.Chat["cyber"]
+	if c.Dir != filepath.Join(home, "models/qwen4-cyber") {
+		t.Errorf("dir = %s", c.Dir)
+	}
+	if got := c.paths()[1]; !strings.HasSuffix(got, "IQ3_XXS-00002-of-00002.gguf") {
+		t.Errorf("url basename not used: %s", got)
+	}
+	var found bool
+	for _, lf := range mustItem(t, r, "qwen-image").Files {
+		if lf.Path == filepath.Join(home, "ComfyUI/models/diffusion_models/qwen-image-2.1-uncensored-omni-Q4_K_M.gguf") {
+			found = true
+			if !strings.HasSuffix(lf.File.URL, "qwen-image-2.1-step90000-Q4_K_M.gguf") {
+				t.Errorf("url = %s", lf.File.URL)
+			}
+		}
+	}
+	if !found {
+		t.Error("dest not used for the diffusion model")
+	}
+	for _, it := range r.Items() {
+		for _, lf := range it.Files {
+			if len(lf.File.SHA256) != 64 {
+				t.Errorf("%s: bad sha256 %q", it.Key, lf.File.SHA256)
+			}
+		}
+	}
+	if _, _, err := r.ChatModel("nope"); err == nil || !strings.Contains(err.Error(), "cyber") {
+		t.Errorf("want unknown-model error listing models, got %v", err)
+	}
+}
+
+func mustItem(t *testing.T, r *Registry, k string) Item {
+	it, err := r.Item(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return it
+}
+
+// Expected lines are the current qwen4-serve exec, with $HOME and CTX filled in.
+func TestLlamaArgsMatchQwen4Serve(t *testing.T) {
+	home := t.TempDir()
+	r, _ := LoadRegistry(home)
+	tail := "--jinja --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0 --host 127.0.0.1 --port 8080"
+	mtp := "-md " + home + "/models/qwen4-uncensored/mtp-Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf --spec-type draft-mtp --spec-draft-n-max 2"
+	head := "--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU"
+	cases := map[string]string{
+		"cyber":      "-m " + home + "/models/qwen4-cyber/Qwen4-35B-A3B-Cyber-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf " + head + " " + mtp + " -c 65536 " + tail,
+		"uncensored": "-m " + home + "/models/qwen4-uncensored/OpenUncensored_Qwen4-35B-A3B-Uncensored-IQ3_XXS.gguf " + head + " " + mtp + " -c 32768 " + tail,
+	}
+	for name, want := range cases {
+		c, d, err := r.ChatModel(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := strings.Join(llamaArgs(c, d, c.Ctx, 8080, nil), " ")
+		if got != want {
+			t.Errorf("%s:\n got %s\nwant %s", name, got, want)
+		}
+	}
+	c, d, _ := r.ChatModel("cyber")
+	got := llamaArgs(c, d, 1000, 9000, []string{"--foo"})
+	if got[len(got)-1] != "--foo" || !strings.Contains(strings.Join(got, " "), "-c 1000 ") {
+		t.Errorf("ctx/extra not applied: %v", got)
+	}
+}
+
+func TestGraphMatchesQimg(t *testing.T) {
+	b, err := os.ReadFile("testdata/graph.json") // generated from qimg.py graph("a lighthouse at dusk", 768, 512, 4, 11)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want any
+	json.Unmarshal(b, &want)
+	var got any
+	gb, _ := json.Marshal(graph("a lighthouse at dusk", 768, 512, 4, 11))
+	json.Unmarshal(gb, &got)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("graph differs from qimg.py:\n got %s\nwant %s", gb, b)
+	}
+}
+
+func fakeEnv(wired int, ports map[int]string) Env {
+	return Env{
+		PortOwner: func(p int) string { return ports[p] },
+		WiredMB:   func() (int, error) { return wired, nil },
+	}
+}
+
+func TestGuards(t *testing.T) {
+	cases := []struct {
+		name    string
+		err     error
+		wantErr string
+	}{
+		{"ok", fakeEnv(19456, nil).checkChat(8080), ""},
+		{"limit just ok", fakeEnv(19000, nil).checkChat(8080), ""},
+		{"limit low", fakeEnv(8000, nil).checkChat(8080), "sudo sysctl iogpu.wired_limit_mb=19456"},
+		{"port busy", fakeEnv(19456, map[int]string{8080: "llama-server (pid 7)"}).checkChat(8080), "port 8080 busy (llama-server (pid 7))"},
+		{"custom port free", fakeEnv(19456, map[int]string{8080: "x (pid 1)"}).checkChat(9000), ""},
+		{"comfy running", fakeEnv(19456, map[int]string{8188: "python (pid 9)"}).checkChat(8080), "ComfyUI is running"},
+		{"image ok", fakeEnv(100, nil).checkImage(), ""},
+		{"image vs chat", fakeEnv(19456, map[int]string{8080: "llama-server (pid 7)"}).checkImage(), "chat model is running"},
+		{"image twice", fakeEnv(19456, map[int]string{8188: "python (pid 9)"}).checkImage(), "ComfyUI already running"},
+	}
+	for _, c := range cases {
+		switch {
+		case c.wantErr == "" && c.err != nil:
+			t.Errorf("%s: unexpected %v", c.name, c.err)
+		case c.wantErr != "" && (c.err == nil || !strings.Contains(c.err.Error(), c.wantErr)):
+			t.Errorf("%s: got %v, want %q", c.name, c.err, c.wantErr)
+		}
+	}
+	if err := (Env{PortOwner: func(int) string { return "" }, WiredMB: func() (int, error) { return 0, errors.New("boom") }}).checkChat(8080); err == nil {
+		t.Error("sysctl failure must refuse")
+	}
+}
+
+func TestParseLsof(t *testing.T) {
+	cmd, pid := parseLsof("p123\ncllama-server\n")
+	if cmd != "llama-server" || pid != 123 {
+		t.Errorf("%s %d", cmd, pid)
+	}
+	if _, pid := parseLsof(""); pid != 0 {
+		t.Error("empty output must mean free")
+	}
+}
+
+func TestImgTraversalRejected(t *testing.T) {
+	root := t.TempDir()
+	out := filepath.Join(root, "output")
+	os.Mkdir(out, 0o755)
+	os.WriteFile(filepath.Join(out, "a.png"), []byte("png"), 0o644)
+	os.WriteFile(filepath.Join(out, "a.txt"), []byte("x"), 0o644)
+	os.WriteFile(filepath.Join(root, "secret.png"), []byte("s"), 0o644)
+	os.Symlink(filepath.Join(root, "secret.png"), filepath.Join(out, "link.png"))
+	os.Mkdir(filepath.Join(out, "sub"), 0o755)
+	os.WriteFile(filepath.Join(out, "sub", "b.png"), []byte("b"), 0o644)
+
+	for _, name := range []string{"a.png"} {
+		if _, ok := imgPath(out, name); !ok {
+			t.Errorf("%s should be served", name)
+		}
+	}
+	for _, name := range []string{"../secret.png", "..%2Fsecret.png", "/etc/passwd", "a.txt", "sub/b.png", "link.png", "missing.png", "", "sub"} {
+		if p, ok := imgPath(out, name); ok {
+			t.Errorf("%q must be rejected, got %s", name, p)
+		}
+	}
+}
+
+func TestWebImgTraversalOverHTTP(t *testing.T) {
+	root := t.TempDir()
+	out := filepath.Join(root, "output")
+	os.Mkdir(out, 0o755)
+	os.WriteFile(filepath.Join(out, "a.png"), []byte("png"), 0o644)
+	os.WriteFile(filepath.Join(root, "secret.png"), []byte("s"), 0o644)
+	srv := httptest.NewServer(webHandler{out, 4})
+	defer srv.Close()
+	for path, want := range map[string]int{"/img/a.png": 200, "/img/..%2Fsecret.png": 404, "/img/../secret.png": 404} {
+		req, _ := http.NewRequest("GET", srv.URL+path, nil)
+		req.URL.Opaque = "//" + req.URL.Host + path // send the path unmodified
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("%s: %d, want %d", path, resp.StatusCode, want)
+		}
+	}
+}
+
+func TestMergeOpencodeKeepsExisting(t *testing.T) {
+	r := testRegistry(t)
+	p := filepath.Join(t.TempDir(), "opencode.json")
+	os.WriteFile(p, []byte(`{"provider":{"local":{"npm":"x","models":{"inkling":{"name":"Inkling"},"qwen4-cyber":{"name":"mine"}}}},"other":1}`), 0o644)
+	added, err := mergeOpencode(r, p, true)
+	if err != nil || !reflect.DeepEqual(added, []string{"qwen4-uncensored"}) {
+		t.Fatalf("added %v, err %v", added, err)
+	}
+	b, _ := os.ReadFile(p)
+	for _, s := range []string{`"inkling"`, `"name": "mine"`, `"other": 1`, `"qwen4-uncensored"`} {
+		if !strings.Contains(string(b), s) {
+			t.Errorf("missing %s in %s", s, b)
+		}
+	}
+	if added, _ := mergeOpencode(r, p, true); len(added) != 0 {
+		t.Errorf("second run must add nothing, got %v", added)
+	}
+}
+
+func TestPullResumesVerifiesAndKeepsGoodFile(t *testing.T) {
+	data := []byte(strings.Repeat("0123456789", 1000))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "f", time.Time{}, bytes.NewReader(data)) // handles Range
+	}))
+	defer srv.Close()
+	sum := sha256.Sum256(data)
+	dest := filepath.Join(t.TempDir(), "sub", "f.bin")
+	lf := LocalFile{dest, File{URL: srv.URL, SHA256: hex.EncodeToString(sum[:])}}
+
+	os.MkdirAll(filepath.Dir(dest), 0o755)
+	os.WriteFile(dest+".part", data[:3000], 0o644) // interrupted earlier
+	if err := pullFile(lf); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(dest); !bytes.Equal(b, data) {
+		t.Fatal("resumed file differs")
+	}
+	if exists(dest + ".part") {
+		t.Error(".part left behind")
+	}
+	if err := pullFile(lf); err != nil { // verified file stays
+		t.Fatal(err)
+	}
+	lf.File.SHA256 = strings.Repeat("0", 64)
+	if err := pullFile(lf); err == nil || !exists(dest) {
+		t.Errorf("existing file with wrong sum must error and stay: %v", err)
+	}
+	os.Remove(dest)
+	if err := pullFile(lf); err == nil || exists(dest) || exists(dest+".part") {
+		t.Errorf("mismatch on download must delete the partial: %v", err)
+	}
+}
