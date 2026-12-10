@@ -1,0 +1,66 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"time"
+)
+
+func runBench(reg *Registry, home string, args []string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("usage: lai bench <model>   (the server must already run: lai chat / lai image)")
+	}
+	if _, ok := reg.Image[args[0]]; ok {
+		im := reg.Image[args[0]]
+		_, secs, _, err := generate(imageOutputDir(im), "a lighthouse at dusk", im.Defaults.W, im.Defaults.H, im.Defaults.Steps, 11)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("%s: %.0f s/image at %dx%d\n", args[0], secs, im.Defaults.W, im.Defaults.H)
+		return nil
+	}
+	if _, _, err := reg.ChatModel(args[0]); err != nil {
+		return err
+	}
+	if realEnv().PortOwner(portChat) == "" {
+		return fmt.Errorf("no server on :%d: start lai chat %s first", portChat, args[0])
+	}
+	var sum float64
+	for i := 1; i <= 3; i++ {
+		tps, err := benchChat()
+		if err != nil {
+			return err
+		}
+		fmt.Printf("run %d: %.1f tok/s\n", i, tps)
+		sum += tps
+	}
+	fmt.Printf("%s: %.1f tok/s average\n", args[0], sum/3)
+	return nil
+}
+
+func benchChat() (float64, error) {
+	body, _ := json.Marshal(map[string]any{
+		"messages":   []any{map[string]string{"role": "user", "content": "Write a short story about a lighthouse keeper."}},
+		"max_tokens": 256,
+	})
+	t0 := time.Now()
+	c := http.Client{Timeout: 5 * time.Minute}
+	resp, err := c.Post(fmt.Sprintf("http://127.0.0.1:%d/v1/chat/completions", portChat), "application/json", bytes.NewReader(body))
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	var v struct {
+		Usage   struct{ Completion_tokens int }
+		Timings struct{ Predicted_per_second float64 }
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&v); err != nil {
+		return 0, err
+	}
+	if v.Timings.Predicted_per_second > 0 {
+		return v.Timings.Predicted_per_second, nil
+	}
+	return float64(v.Usage.Completion_tokens) / time.Since(t0).Seconds(), nil
+}
