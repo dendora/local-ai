@@ -323,3 +323,17 @@ func TestPullResumesAfterStall(t *testing.T) {
 		t.Errorf("want 2 requests (stall, resume), got %d", calls.Load())
 	}
 }
+
+func TestRegistryRefusesUnpinnedHuggingFaceURL(t *testing.T) {
+	r := &Registry{Chat: map[string]Chat{"x": {Files: []File{{URL: "https://huggingface.co/a/b/resolve/main/f.gguf"}}}}}
+	if err := r.checkPinned(); err == nil {
+		t.Error("main must be refused")
+	}
+	r.Chat["x"].Files[0] = File{URL: "https://huggingface.co/a/b/resolve/" + strings.Repeat("ab", 20) + "/f.gguf"}
+	if err := r.checkPinned(); err != nil {
+		t.Error(err)
+	}
+	if _, err := LoadRegistry(t.TempDir()); err != nil { // the shipped registry is pinned
+		t.Error(err)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -95,6 +96,9 @@ func LoadRegistry(home string) (*Registry, error) {
 	}
 	var r Registry
 	if err := toml.Unmarshal(data, &r); err != nil {
+		return nil, fmt.Errorf("models.toml: %w", err)
+	}
+	if err := r.checkPinned(); err != nil {
 		return nil, fmt.Errorf("models.toml: %w", err)
 	}
 	for k, c := range r.Chat {
@@ -231,4 +235,31 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+var hfResolve = regexp.MustCompile(`^https://huggingface\.co/[^/]+/[^/]+/resolve/([^/]+)/`)
+var hfCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// checkPinned refuses Hugging Face URLs that follow a branch: a pinned commit cannot change under us.
+func (r *Registry) checkPinned() error {
+	var urls []string
+	for _, c := range r.Chat {
+		for _, f := range c.Files {
+			urls = append(urls, f.URL)
+		}
+	}
+	for _, im := range r.Image {
+		for _, f := range im.Files {
+			urls = append(urls, f.URL)
+		}
+	}
+	for _, d := range r.Drafters {
+		urls = append(urls, d.File.URL)
+	}
+	for _, u := range urls {
+		if m := hfResolve.FindStringSubmatch(u); m != nil && !hfCommit.MatchString(m[1]) {
+			return fmt.Errorf("%s follows %q: pin a commit (40 hex) instead", u, m[1])
+		}
+	}
+	return nil
 }
