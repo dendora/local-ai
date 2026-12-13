@@ -16,7 +16,7 @@ download a model with checksum check, and rebuild the whole setup on a fresh Mac
 | `comfyui-serve`: ComfyUI :8188 + prompt page :8189 | `lai image` |
 | `qimg "prompt" [--w --h --seed --no-open]`, `qimg --web` | `lai img "prompt" [...]`, page started by `lai image` |
 | Each launcher refuses while the other server runs; `qwen4-serve` refuses if GPU limit < 19000 MB | Same checks, in one place |
-| OpenCode models `local/qwen4-cyber`, `local/qwen4-uncensored` at :8080 | Unchanged; `lai setup` writes them |
+| OpenCode models `local/qwen4-cyber`, `local/qwen4-uncensored` at :15240 (was :8080, see PLAN-remote.md) | Unchanged; `lai setup` writes them |
 | Boot LaunchDaemon sets `iogpu.wired_limit_mb=19456` | Unchanged; `lai setup` installs it (one sudo) |
 | Model files in `~/models/…` and `~/ComfyUI/models/…` | Same paths, no re-download |
 

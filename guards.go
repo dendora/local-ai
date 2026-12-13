@@ -7,9 +7,10 @@ import (
 )
 
 const (
-	portChat  = 8080
-	portComfy = 8188
-	portWeb   = 8189
+	portChat   = 15240 // lai chat on the Mac, lai server on the PC
+	portEngine = 15241 // the engine behind lai server
+	portComfy  = 8188
+	portWeb    = 8189
 
 	minWiredMB = 19000
 	wiredLine  = "sudo sysctl iogpu.wired_limit_mb=19456"
@@ -66,7 +67,7 @@ func (e Env) checkChat(port int) error {
 	return nil
 }
 
-// checkImage mirrors comfyui-serve: no chat model on :8080, own port free.
+// checkImage mirrors comfyui-serve: no chat model on :15240, own port free.
 func (e Env) checkImage() error {
 	if who := e.PortOwner(portChat); who != "" {
 		return fmt.Errorf("a chat model is running on :%d (%s); stop it first (lai stop)", portChat, who)

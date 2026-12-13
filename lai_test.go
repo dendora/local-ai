@@ -72,7 +72,7 @@ func mustItem(t *testing.T, r *Registry, k string) Item {
 func TestLlamaArgsMatchQwen4Serve(t *testing.T) {
 	home := t.TempDir()
 	r, _ := LoadRegistry(home)
-	tail := "--jinja --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0 --host 127.0.0.1 --port 8080"
+	tail := "--jinja --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0 --host 127.0.0.1 --port 15240"
 	mtp := "-md " + home + "/models/qwen4-uncensored/mtp-Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf --spec-type draft-mtp --spec-draft-n-max 2"
 	head := "--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU"
 	cases := map[string]string{
@@ -84,7 +84,7 @@ func TestLlamaArgsMatchQwen4Serve(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := strings.Join(llamacpp{}.Args(run, Opts{Ctx: run.Chat.Ctx, Port: 8080, GPU: "metal"}), " ")
+		got := strings.Join(llamacpp{}.Args(run, Opts{Ctx: run.Chat.Ctx, Port: 15240, GPU: "metal"}), " ")
 		if got != want {
 			t.Errorf("%s:\n got %s\nwant %s", name, got, want)
 		}
@@ -124,14 +124,14 @@ func TestGuards(t *testing.T) {
 		err     error
 		wantErr string
 	}{
-		{"ok", fakeEnv(19456, nil).checkChat(8080), ""},
-		{"limit just ok", fakeEnv(19000, nil).checkChat(8080), ""},
-		{"limit low", fakeEnv(8000, nil).checkChat(8080), "sudo sysctl iogpu.wired_limit_mb=19456"},
-		{"port busy", fakeEnv(19456, map[int]string{8080: "llama-server (pid 7)"}).checkChat(8080), "port 8080 busy (llama-server (pid 7))"},
-		{"custom port free", fakeEnv(19456, map[int]string{8080: "x (pid 1)"}).checkChat(9000), ""},
-		{"comfy running", fakeEnv(19456, map[int]string{8188: "python (pid 9)"}).checkChat(8080), "ComfyUI is running"},
+		{"ok", fakeEnv(19456, nil).checkChat(15240), ""},
+		{"limit just ok", fakeEnv(19000, nil).checkChat(15240), ""},
+		{"limit low", fakeEnv(8000, nil).checkChat(15240), "sudo sysctl iogpu.wired_limit_mb=19456"},
+		{"port busy", fakeEnv(19456, map[int]string{15240: "llama-server (pid 7)"}).checkChat(15240), "port 15240 busy (llama-server (pid 7))"},
+		{"custom port free", fakeEnv(19456, map[int]string{15240: "x (pid 1)"}).checkChat(9000), ""},
+		{"comfy running", fakeEnv(19456, map[int]string{8188: "python (pid 9)"}).checkChat(15240), "ComfyUI is running"},
 		{"image ok", fakeEnv(100, nil).checkImage(), ""},
-		{"image vs chat", fakeEnv(19456, map[int]string{8080: "llama-server (pid 7)"}).checkImage(), "chat model is running"},
+		{"image vs chat", fakeEnv(19456, map[int]string{15240: "llama-server (pid 7)"}).checkImage(), "chat model is running"},
 		{"image twice", fakeEnv(19456, map[int]string{8188: "python (pid 9)"}).checkImage(), "ComfyUI already running"},
 	}
 	for _, c := range cases {
@@ -142,7 +142,7 @@ func TestGuards(t *testing.T) {
 			t.Errorf("%s: got %v, want %q", c.name, c.err, c.wantErr)
 		}
 	}
-	if err := (Env{PortOwner: func(int) string { return "" }, WiredMB: func() (int, error) { return 0, errors.New("boom") }}).checkChat(8080); err == nil {
+	if err := (Env{PortOwner: func(int) string { return "" }, WiredMB: func() (int, error) { return 0, errors.New("boom") }}).checkChat(15240); err == nil {
 		t.Error("sysctl failure must refuse")
 	}
 }
@@ -259,7 +259,7 @@ func TestPullResumesVerifiesAndKeepsGoodFile(t *testing.T) {
 func TestGoldenLlamaArgv(t *testing.T) {
 	home := t.TempDir()
 	r, _ := LoadRegistry(home)
-	tail := []string{"--jinja", "--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0", "--host", "127.0.0.1", "--port", "8080"}
+	tail := []string{"--jinja", "--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0", "--host", "127.0.0.1", "--port", "15240"}
 	head := []string{"--load-mode", "mmap", "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU"}
 	mtp := []string{"-md", home + "/models/qwen4-uncensored/mtp-Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf", "--spec-type", "draft-mtp", "--spec-draft-n-max", "2"}
 	build := func(model string, ctxN int) []string {
@@ -267,7 +267,7 @@ func TestGoldenLlamaArgv(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return llamacpp{}.Args(run, Opts{Ctx: ctxN, Port: 8080, GPU: "metal"})
+		return llamacpp{}.Args(run, Opts{Ctx: ctxN, Port: 15240, GPU: "metal"})
 	}
 	cat := func(parts ...[]string) []string {
 		var out []string

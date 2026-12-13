@@ -35,8 +35,8 @@ args = ["--spec-type", "draft-mtp"]
 		t.Fatalf("old drafter lost: %v", err)
 	}
 	want := []string{"-m", home + "/m/a.gguf", "-md", home + "/m/d.gguf", "--spec-type", "draft-mtp", "-c", "1000", "--jinja",
-		"--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0", "--host", "127.0.0.1", "--port", "8080"}
-	if got := (llamacpp{}).Args(run, Opts{Ctx: 1000, Port: 8080, GPU: "cuda"}); !reflect.DeepEqual(got, want) {
+		"--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0", "--host", "127.0.0.1", "--port", "15240"}
+	if got := (llamacpp{}).Args(run, Opts{Ctx: 1000, Port: 15240, GPU: "cuda"}); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %q\nwant %q", got, want)
 	}
 	if _, err := r.Run("old", "strata"); err == nil || !strings.Contains(err.Error(), "no settings for engine") {
@@ -53,12 +53,12 @@ func TestQwen4EngineArgs(t *testing.T) {
 	r, _ := LoadRegistry(home)
 	dir := home + "/models/qwen4/"
 	first := dir + "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
-	o := Opts{Ctx: 4096, Port: 8080, GPU: "cuda"}
-	tail := strings.Fields("-c 4096 --jinja --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0 --host 127.0.0.1 --port 8080")
+	o := Opts{Ctx: 4096, Port: 15240, GPU: "cuda"}
+	tail := strings.Fields("-c 4096 --jinja --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0 --host 127.0.0.1 --port 15240")
 	moe := strings.Fields("-cmoe --moe-cache-mib 3584 --moe-cache-cpu-share 0.95")
 	cases := map[string][]string{
 		"llamacpp": append(append([]string{"-m", first, "-ngl", "99", "-fa", "on"}, moe...), tail...),
-		"strata":   strings.Fields("launch --model-path " + first + " --family qwen4-35b-a3b --model ud-iq4_xs --context 4096 --vision off --access local --port 8080 --yes --no-tui"),
+		"strata":   strings.Fields("launch --model-path " + first + " --family qwen4-35b-a3b --model ud-iq4_xs --context 4096 --vision off --access local --port 15240 --yes --no-tui"),
 		"betelgeuse": append(append(append([]string{"-m", first, "-md", dir + "Qwen4-35B-A3B-DFlash2-MXFP4.gguf"},
 			strings.Fields("--spec-type draft-dflash2 -ngld 99 -ctkd bf16 -ctvd bf16 --spec-draft-n-ubatch 64 --spec-draft-n-max 7 --spec-draft-n-min 1 --spec-draft-p-min 0 --spec-draft-adaptive --spec-verify batched -ngl 99 -fa on")...),
 			moe...), tail...),

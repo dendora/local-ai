@@ -9,7 +9,7 @@ import (
 
 const usage = `lai: local chat and image models
 
-  lai chat <model> [--ctx N] [--port N] [-- llama-server args]   serve a chat model on :8080
+  lai chat <model> [--ctx N] [--port N] [-- llama-server args]   serve a chat model on :15240
   lai image [-- ComfyUI args]                                    ComfyUI on :8188 + prompt page on :8189
   lai img "prompt" [--w N --h N --steps N --seed N --no-open]    generate an image (needs lai image)
   lai stop                                                       stop what lai started

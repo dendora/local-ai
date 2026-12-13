@@ -15,7 +15,7 @@
 make install                       # builds ~/.local/bin/lai
 lai setup --dry-run                # what this Mac still needs; drop the flag to do it
 lai pull cyber                     # download + sha256 check (also: uncensored, qwen-image)
-lai chat cyber                     # llama-server on 127.0.0.1:8080 (--ctx N, --port N, -- extra args)
+lai chat cyber                     # llama-server on 127.0.0.1:15240 (--ctx N, --port N, -- extra args)
 lai image                          # ComfyUI on :8188 + prompt page http://127.0.0.1:8189
 lai img "a lighthouse at dusk" --seed 11 --no-open   # also --w --h --steps
 lai status | list | stop | bench cyber
@@ -32,7 +32,7 @@ lai status | list | stop | bench cyber
 
 ## Engines and Windows
 
-Chat runs on one of three engines behind the same API on `127.0.0.1:8080`: `llamacpp` (default on the Mac), `strata` and `betelgeuse` (NVIDIA/CUDA). Pick one per run with `lai chat qwen4 --engine betelgeuse` (also `lai bench`, `lai setup`), or per machine in `~/.config/lai/host.toml`:
+Chat runs on one of three engines behind the same API on `127.0.0.1:15240`: `llamacpp` (default on the Mac), `strata` and `betelgeuse` (NVIDIA/CUDA). Pick one per run with `lai chat qwen4 --engine betelgeuse` (also `lai bench`, `lai setup`), or per machine in `~/.config/lai/host.toml`:
 
 ```toml
 engine = "strata"   # default engine; llamacpp on the Mac when the file is absent
