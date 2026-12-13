@@ -43,7 +43,7 @@ family = "qwen4-35b-a3b"
 model = "ud-iq4_xs"
 
 [chat.qwen4.engines.llamacpp]
-args = ["-cmoe", "--moe-cache-mib", "3584", "--moe-cache-cpu-share", "0.95"]
+args = ["-ngl", "99", "-fa", "on", "-cmoe", "--moe-cache-mib", "3584", "--moe-cache-cpu-share", "0.95"]
 
 [chat.qwen4.engines.betelgeuse]
 drafter = "dflash2-mxfp4"

@@ -4,6 +4,8 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
+	"os/signal"
 )
 
 func runChat(reg *Registry, home string, args []string) error {
@@ -55,9 +57,24 @@ func runChat(reg *Registry, home string, args []string) error {
 		return err
 	}
 	if name == "strata" {
-		if err := writeState(home, chatState{name, key}); err != nil {
-			return err
-		}
+		return runStrata(home, key, cmd, eng)
 	}
 	return runForeground(cmd)
+}
+
+// runStrata starts Strata's launcher (it returns once the server is up), then stays in the foreground
+// like the other engines: Ctrl-C stops the server. Staying also keeps an SSH session (and so the
+// server, on Windows) alive.
+func runStrata(home, key string, cmd *exec.Cmd, eng Engine) error {
+	if err := writeState(home, chatState{"strata", key}); err != nil {
+		return err
+	}
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt)
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("strata launch: %w", err)
+	}
+	fmt.Println("lai: Strata is serving; Ctrl-C stops it")
+	<-sig
+	return eng.Stop()
 }
