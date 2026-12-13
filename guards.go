@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os/exec"
 	"strconv"
 	"strings"
 )
@@ -18,28 +17,18 @@ const (
 
 // Env holds the system lookups the guards need; tests replace them.
 type Env struct {
-	PortOwner func(port int) string // "" when the port is free, else "name (pid N)"
-	WiredMB   func() (int, error)
+	PortOwner  func(port int) string // "" when the port is free, else "name (pid N)"
+	WiredMB    func() (int, error)   // nil where there is no wired-limit guard (Windows)
+	FreeVRAMMB func() (int, error)   // nil where unknown (Mac: unified memory)
 }
 
-func realEnv() Env {
-	return Env{PortOwner: portOwner, WiredMB: wiredLimitMB}
-}
-
+// portOwner formats the listener on a port as "name (pid N)"; "" when free.
 func portOwner(port int) string {
-	cmd, pid := lsofOwner(port)
+	name, pid := listener(port)
 	if pid == 0 {
 		return ""
 	}
-	return fmt.Sprintf("%s (pid %d)", cmd, pid)
-}
-
-func lsofOwner(port int) (string, int) {
-	out, err := exec.Command("lsof", "-nP", "-iTCP:"+strconv.Itoa(port), "-sTCP:LISTEN", "-Fpc").Output()
-	if err != nil {
-		return "", 0
-	}
-	return parseLsof(string(out))
+	return fmt.Sprintf("%s (pid %d)", name, pid)
 }
 
 // parseLsof reads `lsof -Fpc` output (p<pid>, c<command> lines) and returns the first listener.
@@ -57,22 +46,16 @@ func parseLsof(out string) (string, int) {
 	return cmd, pid
 }
 
-func wiredLimitMB() (int, error) {
-	out, err := exec.Command("sysctl", "-n", "iogpu.wired_limit_mb").Output()
-	if err != nil {
-		return 0, err
-	}
-	return strconv.Atoi(strings.TrimSpace(string(out)))
-}
-
 // checkChat mirrors qwen4-serve: GPU limit, own port free, ComfyUI not running.
 func (e Env) checkChat(port int) error {
-	mb, err := e.WiredMB()
-	if err != nil {
-		return fmt.Errorf("cannot read iogpu.wired_limit_mb: %w", err)
-	}
-	if mb < minWiredMB {
-		return fmt.Errorf("GPU memory limit too low (%d MB); run: %s", mb, wiredLine)
+	if e.WiredMB != nil {
+		mb, err := e.WiredMB()
+		if err != nil {
+			return fmt.Errorf("cannot read iogpu.wired_limit_mb: %w", err)
+		}
+		if mb < minWiredMB {
+			return fmt.Errorf("GPU memory limit too low (%d MB); run: %s", mb, wiredLine)
+		}
 	}
 	if who := e.PortOwner(port); who != "" {
 		return fmt.Errorf("port %d busy (%s): another model server is running, stop it first (lai stop)", port, who)
