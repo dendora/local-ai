@@ -1,6 +1,6 @@
 # Plan: swappable engines, Mac + Windows/CUDA
 
-Status: draft for review. Goal: the same `lai` on the M2 Mac and on an NVIDIA Windows PC (first: an
+Status: implemented (branch feat/engines; deviations at the end). Goal: the same `lai` on the M2 Mac and on an NVIDIA Windows PC (first: an
 RTX 4060 8 GB, i5-12400F, 32 GB RAM), with the engine chosen per machine or per run, the model files kept
 apart from engine settings.
 
@@ -88,3 +88,20 @@ only tcp:22 to the PC, so the tunnel is the way in. A `lai remote` wrapper is a 
 1. Does Strata run Qwen4 on Apple silicon, and faster than llama.cpp here? (Its docs say the Qwen3.6
    engine does not run on Apple silicon; Qwen4 is not listed either way.) Measure once on the Mac.
 2. Cyber / Uncensored GGUFs on Strata on the PC: same speed as the base model?
+
+## Implementation notes (deviations and unverified)
+
+- Nothing was run on Windows or with a real engine: checked by `go vet`/`go build` for windows/amd64 and unit tests
+  (argv for all three engines, netstat/tasklist/nvidia-smi parsing, zip extraction, release digest and manifest parsing).
+- `Available()` only checks that the binary exists; the minimum-version check is not done yet.
+- `qwen4` has no `opencode_id`, so Mac `lai setup` does not add it to OpenCode's config.
+- llama.cpp base flags (`--load-mode mmap --lazy-mode on -ot ...`) apply only when `gpu = "metal"`; on CUDA a
+  model's llamacpp args are exactly its `args` (no `-ngl`); check the measured command when benchmarking.
+- Betelgeuse's `install-manifest.txt`: the sha256 is read from column 6 of the line naming the zip; the exact format was
+  not seen. Strata's `install.ps1` is run as downloaded (its signature is not checked by lai).
+- `lai stop` for Strata: lai records `~/.cache/lai/chat.json` when it launches Strata and runs `strata launch --stop`
+  only then. Other engines are stopped by port owner (`taskkill /T /F` on Windows).
+- Windows free RAM uses `GlobalMemoryStatusEx` via `syscall.NewLazyDLL`; "swap" is the page file in use.
+- `lai setup` also writes `host.toml` when missing (Mac too: engine llamacpp, gpu metal). The `download` helper now sends
+  `HF_TOKEN` only to huggingface.co.
+- Open questions 1 and 2 and acceptance checks 3 to 5 need the real machines.
