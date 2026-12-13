@@ -75,7 +75,9 @@ func findBin(exe, dir string) (string, error) {
 
 func startWith(e Engine, bin string, r Run, o Opts, exe string) (*exec.Cmd, error) {
 	cmd := exec.Command(bin, e.Args(r, o)...)
-	cmd.Args[0] = exe
+	if runtime.GOOS != "windows" { // Windows builds the command line from Args[0]: a bare name breaks .cmd launchers
+		cmd.Args[0] = exe
+	}
 	cmd.Stdout, cmd.Stderr, cmd.Stdin = os.Stdout, os.Stderr, os.Stdin
 	return cmd, nil
 }

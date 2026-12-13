@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"time"
 )
 
 func runChat(reg *Registry, home string, args []string) error {
@@ -57,15 +58,15 @@ func runChat(reg *Registry, home string, args []string) error {
 		return err
 	}
 	if name == "strata" {
-		return runStrata(home, key, cmd, eng)
+		return runStrata(home, key, *port, cmd, eng)
 	}
 	return runForeground(cmd)
 }
 
 // runStrata starts Strata's launcher (it returns once the server is up), then stays in the foreground
-// like the other engines: Ctrl-C stops the server. Staying also keeps an SSH session (and so the
-// server, on Windows) alive.
-func runStrata(home, key string, cmd *exec.Cmd, eng Engine) error {
+// like the other engines: Ctrl-C stops the server, and lai exits when the server goes away (lai stop).
+// Staying also keeps an SSH session (and so the server, on Windows) alive.
+func runStrata(home, key string, port int, cmd *exec.Cmd, eng Engine) error {
 	if err := writeState(home, chatState{"strata", key}); err != nil {
 		return err
 	}
@@ -75,6 +76,18 @@ func runStrata(home, key string, cmd *exec.Cmd, eng Engine) error {
 		return fmt.Errorf("strata launch: %w", err)
 	}
 	fmt.Println("lai: Strata is serving; Ctrl-C stops it")
-	<-sig
-	return eng.Stop()
+	env := realEnv()
+	tick := time.NewTicker(5 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-sig:
+			return eng.Stop()
+		case <-tick.C:
+			if env.PortOwner(port) == "" {
+				fmt.Println("lai: Strata server stopped")
+				return nil
+			}
+		}
+	}
 }
