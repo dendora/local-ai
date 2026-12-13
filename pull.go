@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -74,7 +75,7 @@ func download(url, part string) error {
 	if have > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", have))
 	}
-	if tok := os.Getenv("HF_TOKEN"); tok != "" {
+	if tok := os.Getenv("HF_TOKEN"); tok != "" && strings.HasSuffix(req.URL.Hostname(), "huggingface.co") {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	resp, err := http.DefaultClient.Do(req)

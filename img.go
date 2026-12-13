@@ -7,6 +7,9 @@ import (
 )
 
 func runImg(reg *Registry, home string, args []string) error {
+	if err := macOnly("lai img"); err != nil {
+		return err
+	}
 	im := reg.Image["qwen-image"]
 	fs := flag.NewFlagSet("img", flag.ContinueOnError)
 	w := fs.Int("w", im.Defaults.W, "width")

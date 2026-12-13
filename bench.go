@@ -20,6 +20,9 @@ func runBench(reg *Registry, home string, args []string) error {
 		return fmt.Errorf("usage: lai bench <model> [--engine E]   (the server must already run: lai chat / lai image)")
 	}
 	if _, ok := reg.Image[args[0]]; ok {
+		if err := macOnly("lai bench " + args[0]); err != nil {
+			return err
+		}
 		im := reg.Image[args[0]]
 		_, secs, _, err := generate(imageOutputDir(im), "a lighthouse at dusk", im.Defaults.W, im.Defaults.H, im.Defaults.Steps, 11)
 		if err != nil {

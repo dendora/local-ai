@@ -12,6 +12,9 @@ import (
 )
 
 func runImage(reg *Registry, home string, args []string) error {
+	if err := macOnly("lai image"); err != nil {
+		return err
+	}
 	im := reg.Image["qwen-image"]
 	if len(args) > 0 && args[0] == "--" {
 		args = args[1:]

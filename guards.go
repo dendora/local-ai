@@ -76,3 +76,34 @@ func (e Env) checkImage() error {
 	}
 	return nil
 }
+
+// parseNetstat reads `netstat -ano -p TCP` output and returns the pid listening on port (0 if none).
+// Lines look like: "  TCP    0.0.0.0:8080    0.0.0.0:0    LISTENING    1234" ([::]:8080 for IPv6).
+func parseNetstat(out string, port int) int {
+	suffix := ":" + strconv.Itoa(port)
+	for _, l := range strings.Split(out, "\n") {
+		f := strings.Fields(l)
+		if len(f) < 5 || !strings.EqualFold(f[0], "TCP") || !strings.EqualFold(f[3], "LISTENING") || !strings.HasSuffix(f[1], suffix) {
+			continue
+		}
+		if pid, err := strconv.Atoi(f[4]); err == nil {
+			return pid
+		}
+	}
+	return 0
+}
+
+// parseTasklist reads `tasklist /FO CSV /NH` output ("name","pid",...) and returns the first image name.
+func parseTasklist(out string) string {
+	l := strings.TrimSpace(strings.SplitN(out, "\n", 2)[0])
+	if !strings.HasPrefix(l, `"`) {
+		return ""
+	}
+	name, _, _ := strings.Cut(l[1:], `"`)
+	return name
+}
+
+// parseNvidiaSmi reads `nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits` (MiB, one line per GPU).
+func parseNvidiaSmi(out string) (int, error) {
+	return strconv.Atoi(strings.TrimSpace(strings.SplitN(strings.TrimSpace(out), "\n", 2)[0]))
+}
