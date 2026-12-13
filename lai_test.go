@@ -11,7 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -288,5 +290,36 @@ func TestGoldenLlamaArgv(t *testing.T) {
 		if got := build(name, ctx); !reflect.DeepEqual(got, w) {
 			t.Errorf("%s argv changed:\n got %q\nwant %q", name, got, w)
 		}
+	}
+}
+
+// A download that stops sending (no error, no EOF) is cut after stallTimeout and resumed.
+func TestPullResumesAfterStall(t *testing.T) {
+	data := []byte(strings.Repeat("abcdefghij", 1000))
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 { // first request: half the file, then hang
+			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+			w.Write(data[:len(data)/2])
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			return
+		}
+		http.ServeContent(w, r, "f", time.Time{}, bytes.NewReader(data))
+	}))
+	defer srv.Close()
+	old := stallTimeout
+	stallTimeout = 200 * time.Millisecond
+	defer func() { stallTimeout = old }()
+	sum := sha256.Sum256(data)
+	dest := filepath.Join(t.TempDir(), "f.bin")
+	if err := pullFile(LocalFile{dest, File{URL: srv.URL, SHA256: hex.EncodeToString(sum[:])}}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(dest); !bytes.Equal(b, data) {
+		t.Fatal("file differs after stall + resume")
+	}
+	if calls.Load() != 2 {
+		t.Errorf("want 2 requests (stall, resume), got %d", calls.Load())
 	}
 }

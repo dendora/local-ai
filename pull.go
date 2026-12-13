@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -48,7 +49,14 @@ func pullFile(lf LocalFile) error {
 		return err
 	}
 	part := lf.Path + ".part"
-	if err := download(lf.File.URL, part); err != nil {
+	var err error
+	for try := 1; try <= downloadTries; try++ {
+		if err = download(lf.File.URL, part); err == nil {
+			break
+		}
+		fmt.Fprintf(os.Stderr, "\n%s: %v (try %d of %d)\n", name, err, try, downloadTries)
+	}
+	if err != nil {
 		return err
 	}
 	sum, err := fileSHA256(part)
@@ -63,12 +71,21 @@ func pullFile(lf LocalFile) error {
 	return os.Rename(part, lf.Path)
 }
 
+const downloadTries = 5
+
+// stallTimeout ends a download that receives nothing for this long; pullFile resumes it.
+var stallTimeout = 60 * time.Second
+
 func download(url, part string) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stall := time.AfterFunc(stallTimeout, cancel)
+	defer stall.Stop()
 	var have int64
 	if st, err := os.Stat(part); err == nil {
 		have = st.Size()
 	}
-	req, err := http.NewRequest("GET", url, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return err
 	}
@@ -105,6 +122,7 @@ func download(url, part string) error {
 	buf := make([]byte, 1<<20)
 	for {
 		n, rerr := resp.Body.Read(buf)
+		stall.Reset(stallTimeout)
 		if _, err := f.Write(buf[:n]); err != nil {
 			return err
 		}
@@ -116,6 +134,9 @@ func download(url, part string) error {
 		if rerr == io.EOF {
 			fmt.Fprintln(os.Stderr)
 			return nil
+		}
+		if rerr != nil && ctx.Err() != nil {
+			return fmt.Errorf("download stalled for %s", stallTimeout)
 		}
 		if rerr != nil {
 			return fmt.Errorf("download interrupted (run lai pull again to resume): %w", rerr)
