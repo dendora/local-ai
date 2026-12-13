@@ -3,14 +3,21 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"net/http"
 	"time"
 )
 
 func runBench(reg *Registry, home string, args []string) error {
+	fs := flag.NewFlagSet("bench", flag.ContinueOnError)
+	engineFlag := fs.String("engine", "", "engine the server runs: "+engineList()+" (checked against the registry)")
+	args, err := parseMixed(fs, args)
+	if err != nil {
+		return err
+	}
 	if len(args) != 1 {
-		return fmt.Errorf("usage: lai bench <model>   (the server must already run: lai chat / lai image)")
+		return fmt.Errorf("usage: lai bench <model> [--engine E]   (the server must already run: lai chat / lai image)")
 	}
 	if _, ok := reg.Image[args[0]]; ok {
 		im := reg.Image[args[0]]
@@ -21,8 +28,20 @@ func runBench(reg *Registry, home string, args []string) error {
 		fmt.Printf("%s: %.0f s/image at %dx%d\n", args[0], secs, im.Defaults.W, im.Defaults.H)
 		return nil
 	}
-	if _, _, err := reg.ChatModel(args[0]); err != nil {
+	label := args[0]
+	if _, ok := reg.Chat[args[0]]; !ok {
+		_, err := reg.Run(args[0], "")
 		return err
+	}
+	if *engineFlag != "" {
+		name, err := chooseEngine(Host{}, *engineFlag)
+		if err != nil {
+			return err
+		}
+		if _, err := reg.Run(args[0], name); err != nil {
+			return err
+		}
+		label += " (" + name + ")"
 	}
 	if realEnv().PortOwner(portChat) == "" {
 		return fmt.Errorf("no server on :%d: start lai chat %s first", portChat, args[0])
@@ -36,7 +55,7 @@ func runBench(reg *Registry, home string, args []string) error {
 		fmt.Printf("run %d: %.1f tok/s\n", i, tps)
 		sum += tps
 	}
-	fmt.Printf("%s: %.1f tok/s average\n", args[0], sum/3)
+	fmt.Printf("%s: %.1f tok/s average\n", label, sum/3)
 	return nil
 }
 

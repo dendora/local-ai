@@ -26,8 +26,28 @@ type Chat struct {
 	Dir        string `toml:"dir"`
 	Files      []File `toml:"files"`
 	Ctx        int    `toml:"ctx"`
-	Drafter    string `toml:"drafter"`
+	Drafter    string `toml:"drafter"` // old entries: the llamacpp drafter (see Engines)
 	OpencodeID string `toml:"opencode_id"`
+	// Engines holds run settings per engine ([chat.X.engines.<engine>]). An entry without
+	// any means llamacpp with the old top-level drafter, filled in by LoadRegistry.
+	Engines map[string]EngineCfg `toml:"engines"`
+}
+
+// EngineCfg is what one engine needs to run a model beyond the files.
+type EngineCfg struct {
+	Args    []string `toml:"args"`    // extra engine arguments
+	Drafter string   `toml:"drafter"` // key into [drafters], "" for none
+	Family  string   `toml:"family"`  // strata
+	Model   string   `toml:"model"`   // strata
+}
+
+// Run is a chat model resolved for one engine.
+type Run struct {
+	Key        string
+	Chat       Chat
+	Cfg        EngineCfg
+	Drafter    Drafter
+	HasDrafter bool
 }
 
 type Drafter struct {
@@ -76,6 +96,18 @@ func LoadRegistry(home string) (*Registry, error) {
 	}
 	for k, c := range r.Chat {
 		c.Dir = expand(c.Dir, home)
+		if c.Engines == nil {
+			c.Engines = map[string]EngineCfg{"llamacpp": {Drafter: c.Drafter}}
+		}
+		for name, cfg := range c.Engines {
+			if _, err := engineByName(name); err != nil {
+				return nil, fmt.Errorf("models.toml: chat.%s: %w", k, err)
+			}
+			if name == "llamacpp" && cfg.Drafter == "" {
+				cfg.Drafter = c.Drafter
+				c.Engines[name] = cfg
+			}
+		}
 		r.Chat[k] = c
 	}
 	for k, d := range r.Drafters {
@@ -112,17 +144,37 @@ func (c Chat) paths() []string {
 	return out
 }
 
-func (r *Registry) ChatModel(name string) (Chat, Drafter, error) {
+// Run resolves a chat model for an engine.
+func (r *Registry) Run(name, engine string) (Run, error) {
 	c, ok := r.Chat[name]
 	if !ok {
-		return c, Drafter{}, fmt.Errorf("unknown chat model %q (%s)", name, strings.Join(sortedKeys(r.Chat), ", "))
+		return Run{}, fmt.Errorf("unknown chat model %q (%s)", name, strings.Join(sortedKeys(r.Chat), ", "))
 	}
-	d, ok := r.Drafters[c.Drafter]
+	cfg, ok := c.Engines[engine]
 	if !ok {
-		return c, d, fmt.Errorf("chat model %q: unknown drafter %q", name, c.Drafter)
+		return Run{}, fmt.Errorf("chat model %q has no settings for engine %q (it has: %s)", name, engine, strings.Join(sortedKeys(c.Engines), ", "))
 	}
-	return c, d, nil
+	run := Run{Key: name, Chat: c, Cfg: cfg}
+	if cfg.Drafter != "" {
+		d, ok := r.Drafters[cfg.Drafter]
+		if !ok {
+			return Run{}, fmt.Errorf("chat model %q: unknown drafter %q", name, cfg.Drafter)
+		}
+		run.Drafter, run.HasDrafter = d, true
+	}
+	return run, nil
 }
+
+// files lists every file this run needs on disk: model shards, then the drafter.
+func (r Run) files() []string {
+	out := r.Chat.paths()
+	if r.HasDrafter {
+		out = append(out, r.Drafter.path())
+	}
+	return out
+}
+
+func (d Drafter) path() string { return filepath.Join(d.Dir, d.File.LocalName()) }
 
 // Items lists every model (chat first, then image), sorted by key within each kind.
 func (r *Registry) Items() []Item {
@@ -133,8 +185,12 @@ func (r *Registry) Items() []Item {
 		for i, f := range c.Files {
 			it.Files = append(it.Files, LocalFile{c.paths()[i], f})
 		}
-		if d, ok := r.Drafters[c.Drafter]; ok {
-			it.Files = append(it.Files, LocalFile{filepath.Join(d.Dir, d.File.LocalName()), d.File})
+		seen := map[string]bool{}
+		for _, e := range sortedKeys(c.Engines) {
+			if d, ok := r.Drafters[c.Engines[e].Drafter]; ok && !seen[c.Engines[e].Drafter] {
+				seen[c.Engines[e].Drafter] = true
+				it.Files = append(it.Files, LocalFile{d.path(), d.File})
+			}
 		}
 		items = append(items, it)
 	}

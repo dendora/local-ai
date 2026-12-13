@@ -86,6 +86,16 @@ func runningModel() string {
 // runStop terminates the processes listening on lai's ports. Foreign processes are left alone.
 func runStop(reg *Registry, home string, args []string) error {
 	stopped := 0
+	if st, ok := readState(home); ok {
+		if eng, err := engineByName(st.Engine); err == nil && st.Engine == "strata" {
+			fmt.Printf("stopping %s (lai chat %s)\n", st.Engine, st.Model)
+			if err := eng.Stop(); err != nil {
+				return fmt.Errorf("stop %s: %w", st.Engine, err)
+			}
+			os.Remove(statePath(home))
+			stopped++
+		}
+	}
 	for _, port := range []int{portChat, portComfy, portWeb} {
 		cmd, pid := listener(port)
 		who := fmt.Sprintf("%s (pid %d)", cmd, pid)

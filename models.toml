@@ -28,6 +28,32 @@ dir = "~/models/qwen4-uncensored"
 file = { url = "https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF/resolve/main/mtp-Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf", sha256 = "81a51bab19ea053589b42350408b6b0d8248fb49ee410c2f8d028791db90a780" }
 args = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "2"]
 
+# Qwen4 on an NVIDIA PC (RTX 4060 8 GB measured, see PLAN-engines.md). Run settings per engine.
+[chat.qwen4]
+name = "Qwen4 35B A3B (UD-IQ4_XS)"
+dir = "~/models/qwen4"
+files = [
+  { url = "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf", sha256 = "9ac1d6d207656af457571f7acd06896f0af1a71c40cd14ea1c99d2c1d2bd1832" }, # 20516282464 bytes
+  { url = "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf", sha256 = "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4" }, # 11520258240 bytes
+]
+ctx = 4096
+
+[chat.qwen4.engines.strata]
+family = "qwen4-35b-a3b"
+model = "ud-iq4_xs"
+
+[chat.qwen4.engines.llamacpp]
+args = ["-cmoe", "--moe-cache-mib", "3584", "--moe-cache-cpu-share", "0.95"]
+
+[chat.qwen4.engines.betelgeuse]
+drafter = "dflash2-mxfp4"
+args = ["-ngl", "99", "-fa", "on", "-cmoe", "--moe-cache-mib", "3584", "--moe-cache-cpu-share", "0.95"]
+
+[drafters.dflash2-mxfp4]
+dir = "~/models/qwen4"
+file = { url = "https://huggingface.co/Betelgeuse-AI/sagittarius-a/resolve/main/Qwen4-35B-A3B-DFlash2-MXFP4.gguf", sha256 = "98f618f2a6a0483f091bf52c821af20cecca4f6077b85152c9fc5141f96dff68" } # 221253280 bytes
+args = ["--spec-type", "draft-dflash2", "-ngld", "99", "-ctkd", "bf16", "-ctvd", "bf16", "--spec-draft-n-ubatch", "64", "--spec-draft-n-max", "7", "--spec-draft-n-min", "1", "--spec-draft-p-min", "0", "--spec-draft-adaptive", "--spec-verify", "batched"]
+
 [image.qwen-image]
 name = "Qwen-Image 2.1 Uncensored Omni (Q4_K_M, 4-step Turbo)"
 home = "~/ComfyUI"            # files go to <home>/models/<dest>, images to <home>/output

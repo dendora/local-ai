@@ -55,7 +55,7 @@ func TestRegistryExpandsHomeAndDest(t *testing.T) {
 			}
 		}
 	}
-	if _, _, err := r.ChatModel("nope"); err == nil || !strings.Contains(err.Error(), "cyber") {
+	if _, err := r.Run("nope", "llamacpp"); err == nil || !strings.Contains(err.Error(), "cyber") {
 		t.Errorf("want unknown-model error listing models, got %v", err)
 	}
 }
@@ -80,17 +80,17 @@ func TestLlamaArgsMatchQwen4Serve(t *testing.T) {
 		"uncensored": "-m " + home + "/models/qwen4-uncensored/OpenUncensored_Qwen4-35B-A3B-Uncensored-IQ3_XXS.gguf " + head + " " + mtp + " -c 32768 " + tail,
 	}
 	for name, want := range cases {
-		c, d, err := r.ChatModel(name)
+		run, err := r.Run(name, "llamacpp")
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := strings.Join(llamaArgs(c, d, c.Ctx, 8080, nil), " ")
+		got := strings.Join(llamacpp{}.Args(run, Opts{Ctx: run.Chat.Ctx, Port: 8080, GPU: "metal"}), " ")
 		if got != want {
 			t.Errorf("%s:\n got %s\nwant %s", name, got, want)
 		}
 	}
-	c, d, _ := r.ChatModel("cyber")
-	got := llamaArgs(c, d, 1000, 9000, []string{"--foo"})
+	run, _ := r.Run("cyber", "llamacpp")
+	got := llamacpp{}.Args(run, Opts{Ctx: 1000, Port: 9000, Extra: []string{"--foo"}, GPU: "metal"})
 	if got[len(got)-1] != "--foo" || !strings.Contains(strings.Join(got, " "), "-c 1000 ") {
 		t.Errorf("ctx/extra not applied: %v", got)
 	}
@@ -263,11 +263,11 @@ func TestGoldenLlamaArgv(t *testing.T) {
 	head := []string{"--load-mode", "mmap", "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU"}
 	mtp := []string{"-md", home + "/models/qwen4-uncensored/mtp-Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf", "--spec-type", "draft-mtp", "--spec-draft-n-max", "2"}
 	build := func(model string, ctxN int) []string {
-		c, d, err := r.ChatModel(model)
+		run, err := r.Run(model, "llamacpp")
 		if err != nil {
 			t.Fatal(err)
 		}
-		return llamaArgs(c, d, ctxN, 8080, nil)
+		return llamacpp{}.Args(run, Opts{Ctx: ctxN, Port: 8080, GPU: "metal"})
 	}
 	cat := func(parts ...[]string) []string {
 		var out []string

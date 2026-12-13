@@ -4,56 +4,60 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
-	"path/filepath"
-	"strconv"
-	"syscall"
 )
-
-// llamaArgs builds the llama-server command line (flags measured on the M2/24 GB).
-func llamaArgs(c Chat, d Drafter, ctx, port int, extra []string) []string {
-	args := []string{
-		"-m", c.paths()[0],
-		"--load-mode", "mmap", "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU",
-		"-md", filepath.Join(d.Dir, d.File.LocalName()),
-	}
-	args = append(args, d.Args...)
-	args = append(args,
-		"-c", strconv.Itoa(ctx), "--jinja",
-		"--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0",
-		"--host", "127.0.0.1", "--port", strconv.Itoa(port),
-	)
-	return append(args, extra...)
-}
 
 func runChat(reg *Registry, home string, args []string) error {
 	if len(args) == 0 || args[0][0] == '-' {
-		return fmt.Errorf("usage: lai chat <model> [--ctx N] [--port N] [-- llama-server args]")
+		return fmt.Errorf("usage: lai chat <model> [--engine E] [--ctx N] [--port N] [-- engine args]")
 	}
-	c, d, err := reg.ChatModel(args[0])
-	if err != nil {
+	key := args[0]
+	c, ok := reg.Chat[key]
+	if !ok {
+		_, err := reg.Run(key, "")
 		return err
 	}
 	fs := flag.NewFlagSet("chat", flag.ContinueOnError)
 	ctx := fs.Int("ctx", c.Ctx, "context size")
 	port := fs.Int("port", portChat, "port")
+	engineFlag := fs.String("engine", "", "engine: "+engineList()+" (default: host.toml)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
-	if *ctx > c.Ctx {
-		fmt.Fprintf(os.Stderr, "lai: warning: --ctx %d is above the measured safe value %d for %s\n", *ctx, c.Ctx, args[0])
+	host, err := LoadHost(home)
+	if err != nil {
+		return err
 	}
-	for _, p := range append(c.paths(), filepath.Join(d.Dir, d.File.LocalName())) {
+	name, err := chooseEngine(host, *engineFlag)
+	if err != nil {
+		return err
+	}
+	run, err := reg.Run(key, name)
+	if err != nil {
+		return err
+	}
+	if *ctx > c.Ctx {
+		fmt.Fprintf(os.Stderr, "lai: warning: --ctx %d is above the measured safe value %d for %s\n", *ctx, c.Ctx, key)
+	}
+	for _, p := range run.files() {
 		if _, err := os.Stat(p); err != nil {
-			return fmt.Errorf("missing %s: run lai pull %s", p, args[0])
+			return fmt.Errorf("missing %s: run lai pull %s", p, key)
 		}
 	}
 	if err := realEnv().checkChat(*port); err != nil {
 		return err
 	}
-	bin, err := exec.LookPath("llama-server")
-	if err != nil {
-		return fmt.Errorf("llama-server not found: run lai setup")
+	eng, _ := engineByName(name)
+	if err := eng.Available(); err != nil {
+		return err
 	}
-	return syscall.Exec(bin, append([]string{"llama-server"}, llamaArgs(c, d, *ctx, *port, fs.Args())...), os.Environ())
+	cmd, err := eng.Start(run, Opts{Ctx: *ctx, Port: *port, Extra: fs.Args(), GPU: host.GPU})
+	if err != nil {
+		return err
+	}
+	if name == "strata" {
+		if err := writeState(home, chatState{name, key}); err != nil {
+			return err
+		}
+	}
+	return runForeground(cmd)
 }
