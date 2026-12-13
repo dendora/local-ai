@@ -50,13 +50,20 @@ func installStrata(cache string) error {
 }
 
 func installLlamacpp(dir, cache string) error {
-	rel, err := latestRelease("ggml-org/llama.cpp")
+	rels, err := recentReleases("ggml-org/llama.cpp")
 	if err != nil {
 		return err
 	}
-	main, err := rel.find("llama-"+rel.Tag+"-bin-win-cuda-12.4-x64", ".zip")
-	if err != nil {
-		return err
+	var rel ghRelease
+	var main ghAsset
+	for _, r := range rels {
+		if a, err := r.find("llama-"+r.Tag+"-bin-win-cuda-12.4-x64", ".zip"); err == nil {
+			rel, main = r, a
+			break
+		}
+	}
+	if main.Name == "" {
+		return fmt.Errorf("no recent llama.cpp release has a Windows CUDA 12.4 build")
 	}
 	rt, err := rel.find("cudart-llama-bin-win-cuda-12.4-x64", ".zip")
 	if err != nil {

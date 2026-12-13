@@ -37,6 +37,20 @@ func latestRelease(repo string) (ghRelease, error) {
 	return r, json.NewDecoder(resp.Body).Decode(&r)
 }
 
+// recentReleases lists a repo's newest releases (llama.cpp's "latest" tag carries no build assets).
+func recentReleases(repo string) ([]ghRelease, error) {
+	var rs []ghRelease
+	resp, err := http.Get("https://api.github.com/repos/" + repo + "/releases?per_page=10")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("github %s: HTTP %d", repo, resp.StatusCode)
+	}
+	return rs, json.NewDecoder(resp.Body).Decode(&rs)
+}
+
 // find returns the first asset whose name has the prefix and suffix.
 func (r ghRelease) find(prefix, suffix string) (ghAsset, error) {
 	for _, a := range r.Assets {

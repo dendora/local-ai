@@ -105,3 +105,12 @@ only tcp:22 to the PC, so the tunnel is the way in. A `lai remote` wrapper is a 
 - `lai setup` also writes `host.toml` when missing (Mac too: engine llamacpp, gpu metal). The `download` helper now sends
   `HF_TOKEN` only to huggingface.co.
 - Open questions 1 and 2 and acceptance checks 3 to 5 need the real machines.
+
+## Verified on the PC through lai (2026-12-13)
+
+`lai setup --engine llamacpp|betelgeuse` installs into `%LOCALAPPDATA%\lai\engines` (SHA-256 checked);
+`lai bench qwen4`: strata 64.2, betelgeuse 67.7 (DFlash2), llamacpp 45.7 tok/s; `lai stop` frees the GPU
+and `lai chat` exits. Mac: `lai chat cyber` argv unchanged, `lai bench cyber` 24.6 tok/s.
+Fixed during the PC run: llama.cpp's "latest" release has no build assets (setup scans recent releases);
+`.cmd` launchers need the full path in argv; OpenCode entries are Mac-only; `setup --engine X` no longer
+makes X the machine default.

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -41,16 +42,19 @@ func runSetup(reg *Registry, home string, args []string) error {
 		return err
 	}
 	ocPath := filepath.Join(home, opencodeIn)
+	// The profile keeps the machine's default engine; installing another one with --engine does not change it.
 	steps = append(steps,
 		step{"host profile (" + hostPath(home) + ")", func() bool { return exists(hostPath(home)) },
-			func() error { return Host{Engine: engine, GPU: host.GPU}.WriteIfMissing(home) },
-			"write engine = " + engine + ", gpu = " + host.GPU},
-		step{"OpenCode entries", func() bool { added, _ := mergeOpencode(reg, ocPath, false); return len(added) == 0 },
+			func() error { return host.WriteIfMissing(home) },
+			"write engine = " + host.Engine + ", gpu = " + host.GPU})
+	if runtime.GOOS == "darwin" { // OpenCode runs on the Mac; the PC is reached through an SSH tunnel
+		steps = append(steps, step{"OpenCode entries", func() bool { added, _ := mergeOpencode(reg, ocPath, false); return len(added) == 0 },
 			func() error {
 				added, err := mergeOpencode(reg, ocPath, true)
 				fmt.Println("     added:", strings.Join(added, ", "))
 				return err
 			}, "add missing local/* models to " + ocPath})
+	}
 	for _, s := range steps {
 		switch {
 		case s.done():
