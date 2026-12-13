@@ -254,3 +254,39 @@ func TestPullResumesVerifiesAndKeepsGoodFile(t *testing.T) {
 		t.Errorf("mismatch on download must delete the partial: %v", err)
 	}
 }
+
+// Golden: the exact llama-server argv of today, as slices. Must stay identical on the Mac.
+func TestGoldenLlamaArgv(t *testing.T) {
+	home := t.TempDir()
+	r, _ := LoadRegistry(home)
+	tail := []string{"--jinja", "--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0", "--host", "127.0.0.1", "--port", "8080"}
+	head := []string{"--load-mode", "mmap", "--lazy-mode", "on", "-ot", "per_layer_token_embd=CPU"}
+	mtp := []string{"-md", home + "/models/qwen4-uncensored/mtp-Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf", "--spec-type", "draft-mtp", "--spec-draft-n-max", "2"}
+	build := func(model string, ctxN int) []string {
+		c, d, err := r.ChatModel(model)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return llamaArgs(c, d, ctxN, 8080, nil)
+	}
+	cat := func(parts ...[]string) []string {
+		var out []string
+		for _, p := range parts {
+			out = append(out, p...)
+		}
+		return out
+	}
+	want := map[string][]string{
+		"cyber":      cat([]string{"-m", home + "/models/qwen4-cyber/Qwen4-35B-A3B-Cyber-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"}, head, mtp, []string{"-c", "65536"}, tail),
+		"uncensored": cat([]string{"-m", home + "/models/qwen4-uncensored/OpenUncensored_Qwen4-35B-A3B-Uncensored-IQ3_XXS.gguf"}, head, mtp, []string{"-c", "32768"}, tail),
+	}
+	for name, w := range want {
+		ctx := 65536
+		if name == "uncensored" {
+			ctx = 32768
+		}
+		if got := build(name, ctx); !reflect.DeepEqual(got, w) {
+			t.Errorf("%s argv changed:\n got %q\nwant %q", name, got, w)
+		}
+	}
+}
