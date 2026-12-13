@@ -43,6 +43,8 @@ type EngineCfg struct {
 	// Names are the file names Strata expects for the chat files, in order (it identifies a model
 	// by name). lai hardlinks the files under these names in <dir>/.strata; empty: use the files as they are.
 	Names []string `toml:"names"`
+	// Vision turns on Strata's picture reader (on cards under 24 GB it runs on the CPU, no VRAM).
+	Vision bool `toml:"vision"`
 }
 
 // Run is a chat model resolved for one engine.

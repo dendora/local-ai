@@ -172,6 +172,11 @@ func mergeOpencode(reg *Registry, path, server string, write bool) ([]string, er
 				pcModels[id] = openCodeModel(c, k)
 				added = append(added, "pc/"+id)
 			}
+			if m, ok := pcModels[id].(map[string]any); ok && c.Engines["strata"].Vision && m["attachment"] == nil {
+				m["attachment"] = true // OpenCode then offers image input for this model
+				m["modalities"] = map[string]any{"input": []any{"text", "image"}, "output": []any{"text"}}
+				added = append(added, "pc/"+id+" images")
+			}
 		}
 	}
 	if !write || len(added) == 0 {

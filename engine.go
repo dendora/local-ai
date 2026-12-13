@@ -177,7 +177,7 @@ func (strata) Args(r Run, o Opts) []string {
 	return []string{
 		"launch", "--model-path", strataModelPath(r),
 		"--family", r.Cfg.Family, "--model", r.Cfg.Model,
-		"--context", strconv.Itoa(o.Ctx), "--vision", "off", "--access", "local",
+		"--context", strconv.Itoa(o.Ctx), "--vision", onOff(r.Cfg.Vision), "--access", "local",
 		"--port", strconv.Itoa(o.Port), "--yes", "--no-tui",
 	}
 }
@@ -264,4 +264,11 @@ func linkStrataNames(r Run) error {
 		}
 	}
 	return nil
+}
+
+func onOff(b bool) string {
+	if b {
+		return "on"
+	}
+	return "off"
 }

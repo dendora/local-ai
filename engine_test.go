@@ -156,3 +156,22 @@ func TestCyberKeepsLlamacppWithStrata(t *testing.T) {
 		t.Error("cyber on llamacpp lost its MTP drafter")
 	}
 }
+
+func TestStrataVisionSwitch(t *testing.T) {
+	r := Run{Chat: Chat{Dir: "/m", Files: []File{{URL: "https://x/a.gguf"}}}, Cfg: EngineCfg{Family: "f", Model: "m"}}
+	has := func(args []string, v string) bool {
+		for i := range args {
+			if args[i] == "--vision" && i+1 < len(args) && args[i+1] == v {
+				return true
+			}
+		}
+		return false
+	}
+	if a := (strata{}).Args(r, Opts{Ctx: 1, Port: 1}); !has(a, "off") {
+		t.Errorf("default must be --vision off: %v", a)
+	}
+	r.Cfg.Vision = true
+	if a := (strata{}).Args(r, Opts{Ctx: 1, Port: 1}); !has(a, "on") {
+		t.Errorf("vision = true must be --vision on: %v", a)
+	}
+}
