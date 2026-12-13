@@ -288,7 +288,9 @@ type Server struct {
 }
 
 func newServer(m *Manager, reg *Registry, host Host, engine *url.URL) *Server {
-	p := httputil.NewSingleHostReverseProxy(engine)
+	// Rewrite + SetURL also sets the outbound Host to the engine's own address: Strata refuses other
+	// host names (DNS-rebinding protection), and the engines only ever listen on 127.0.0.1.
+	p := &httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) { pr.SetURL(engine) }}
 	p.FlushInterval = -1 // stream tokens as they come
 	p.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "engine: " + err.Error()})

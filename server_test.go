@@ -351,3 +351,24 @@ func TestWaitHealthyAndTailscaleIP(t *testing.T) {
 		t.Error("empty must fail")
 	}
 }
+
+// Strata refuses requests whose Host is not its own address; the proxy must send the engine's host.
+func TestProxySendsEngineHost(t *testing.T) {
+	var got string
+	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Host
+		w.Write([]byte(`{}`))
+	}))
+	defer eng.Close()
+	target, _ := url.Parse(eng.URL)
+	m := newManager(realClock{}, func(key, engine string) (proc, error) { return &fakeProc{done: make(chan struct{})}, nil }, "strata", time.Hour)
+	if err := m.Load("qwen4", ""); err != nil {
+		t.Fatal(err)
+	}
+	s := newServer(m, testRegistry(t), Host{Engine: "strata", GPU: "cuda", IdleMinutes: 20}, target)
+	req := httptest.NewRequest("POST", "http://sdnspc:15240/v1/chat/completions", strings.NewReader(`{"model":"qwen4"}`))
+	s.Handler().ServeHTTP(httptest.NewRecorder(), req)
+	if got != target.Host {
+		t.Errorf("engine saw Host %q, want %q", got, target.Host)
+	}
+}
