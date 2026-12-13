@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 )
@@ -13,6 +14,10 @@ import (
 type Host struct {
 	Engine string `toml:"engine"` // default chat engine
 	GPU    string `toml:"gpu"`    // "metal" or "cuda"
+	// Server is the lai server this machine drives, "http://sdnspc:15240"; empty means everything is local.
+	Server string `toml:"server"`
+	// IdleMinutes is how long lai server keeps an unused model loaded.
+	IdleMinutes int `toml:"idle_minutes"`
 }
 
 func hostPath(home string) string { return filepath.Join(home, ".config", "lai", "host.toml") }
@@ -20,9 +25,9 @@ func hostPath(home string) string { return filepath.Join(home, ".config", "lai",
 // defaultHost is what an absent host.toml means: today's setup on the Mac, Strata on Windows.
 func defaultHost() Host {
 	if runtime.GOOS == "darwin" {
-		return Host{Engine: "llamacpp", GPU: "metal"}
+		return Host{Engine: "llamacpp", GPU: "metal", IdleMinutes: 20}
 	}
-	return Host{Engine: "strata", GPU: "cuda"}
+	return Host{Engine: "strata", GPU: "cuda", IdleMinutes: 20}
 }
 
 // LoadHost reads host.toml; missing keys (or file) take the defaults.
@@ -44,6 +49,10 @@ func LoadHost(home string) (Host, error) {
 	if h.GPU != "metal" && h.GPU != "cuda" {
 		return h, fmt.Errorf("host.toml: gpu %q must be metal or cuda", h.GPU)
 	}
+	if h.IdleMinutes < 1 {
+		return h, fmt.Errorf("host.toml: idle_minutes must be at least 1")
+	}
+	h.Server = strings.TrimRight(h.Server, "/")
 	return h, nil
 }
 

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 func realEnv() Env {
@@ -72,4 +73,29 @@ func swapUsed() string {
 		return m[1] + " used"
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// killTree stops the engine: SIGTERM, then SIGKILL after 10 s.
+func killTree(cmd *exec.Cmd, done <-chan struct{}) error {
+	cmd.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-done:
+		return nil
+	case <-time.After(10 * time.Second):
+	}
+	cmd.Process.Kill()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+	}
+	return nil
+}
+
+// keepAwake stops idle sleep while a model is loaded (caffeinate -i -w <our pid>); the returned func ends it.
+func keepAwake() func() {
+	c := exec.Command("caffeinate", "-i", "-w", strconv.Itoa(os.Getpid()))
+	if c.Start() != nil {
+		return func() {}
+	}
+	return func() { c.Process.Kill(); c.Wait() }
 }

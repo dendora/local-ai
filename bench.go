@@ -51,7 +51,7 @@ func runBench(reg *Registry, home string, args []string) error {
 	}
 	var sum float64
 	for i := 1; i <= 3; i++ {
-		tps, err := benchChat()
+		tps, err := benchChat(fmt.Sprintf("http://127.0.0.1:%d", portChat), "", 5*time.Minute)
 		if err != nil {
 			return err
 		}
@@ -62,17 +62,21 @@ func runBench(reg *Registry, home string, args []string) error {
 	return nil
 }
 
-func benchChat() (float64, error) {
-	body, _ := json.Marshal(map[string]any{
+func benchChat(base, model string, timeout time.Duration) (float64, error) {
+	req := map[string]any{
 		// Same workload as the measurements in PLAN.md: code prompt, thinking off.
 		"messages":             []any{map[string]string{"role": "user", "content": "Write a Python function that parses an ISO 8601 date string without using datetime, with a short explanation."}},
 		"max_tokens":           300,
 		"reasoning_effort":     "none",
 		"chat_template_kwargs": map[string]bool{"enable_thinking": false},
-	})
+	}
+	if model != "" {
+		req["model"] = model // a lai server loads it on demand
+	}
+	body, _ := json.Marshal(req)
 	t0 := time.Now()
-	c := http.Client{Timeout: 5 * time.Minute}
-	resp, err := c.Post(fmt.Sprintf("http://127.0.0.1:%d/v1/chat/completions", portChat), "application/json", bytes.NewReader(body))
+	c := http.Client{Timeout: timeout}
+	resp, err := c.Post(base+"/v1/chat/completions", "application/json", bytes.NewReader(body))
 	if err != nil {
 		return 0, err
 	}

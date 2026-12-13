@@ -7,8 +7,10 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime"
 	"strconv"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -107,4 +109,35 @@ func swapUsed() string {
 		return "unknown"
 	}
 	return fmt.Sprintf("%.1f GB page file in use", gb(int64(m.TotalPageFile-m.AvailPageFile)))
+}
+
+// killTree ends the engine and its children.
+func killTree(cmd *exec.Cmd, done <-chan struct{}) error {
+	err := killPID(cmd.Process.Pid)
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+	}
+	return err
+}
+
+const (
+	esContinuous     = 0x80000000
+	esSystemRequired = 0x00000001
+)
+
+// keepAwake holds SetThreadExecutionState(ES_CONTINUOUS|ES_SYSTEM_REQUIRED) from a locked OS thread
+// (the state belongs to the thread) until the returned func is called.
+func keepAwake() func() {
+	proc := syscall.NewLazyDLL("kernel32.dll").NewProc("SetThreadExecutionState")
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		runtime.LockOSThread()
+		proc.Call(uintptr(esContinuous | esSystemRequired))
+		<-stop
+		proc.Call(uintptr(esContinuous))
+		close(done)
+		runtime.UnlockOSThread()
+	}()
+	return func() { close(stop); <-done }
 }

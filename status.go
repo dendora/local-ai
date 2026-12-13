@@ -37,7 +37,7 @@ func runStatus(reg *Registry, home string, args []string) error {
 	servers := []struct {
 		port int
 		what string
-	}{{portChat, "chat"}, {portComfy, "ComfyUI"}, {portWeb, "prompt page"}}
+	}{{portChat, "chat"}, {portEngine, "engine"}, {portComfy, "ComfyUI"}, {portWeb, "prompt page"}}
 	for _, s := range servers {
 		who := env.PortOwner(s.port)
 		if who == "" {
@@ -96,10 +96,14 @@ func runStop(reg *Registry, home string, args []string) error {
 			stopped++
 		}
 	}
-	for _, port := range []int{portChat, portComfy, portWeb} {
+	for _, port := range []int{portChat, portEngine, portComfy, portWeb} {
 		cmd, pid := listener(port)
 		who := fmt.Sprintf("%s (pid %d)", cmd, pid)
 		if pid == 0 {
+			continue
+		}
+		if port == portChat && strings.TrimSuffix(strings.ToLower(cmd), ".exe") == "lai" {
+			fmt.Printf(":%d is lai server, leaving it (lai unload frees the model; stopping its engine below)\n", port)
 			continue
 		}
 		if !ours(cmd) {
