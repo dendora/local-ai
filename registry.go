@@ -39,6 +39,9 @@ type EngineCfg struct {
 	Drafter string   `toml:"drafter"` // key into [drafters], "" for none
 	Family  string   `toml:"family"`  // strata
 	Model   string   `toml:"model"`   // strata
+	// Names are the file names Strata expects for the chat files, in order (it identifies a model
+	// by name). lai hardlinks the files under these names in <dir>/.strata; empty: use the files as they are.
+	Names []string `toml:"names"`
 }
 
 // Run is a chat model resolved for one engine.
@@ -97,7 +100,12 @@ func LoadRegistry(home string) (*Registry, error) {
 	for k, c := range r.Chat {
 		c.Dir = expand(c.Dir, home)
 		if c.Engines == nil {
-			c.Engines = map[string]EngineCfg{"llamacpp": {Drafter: c.Drafter}}
+			c.Engines = map[string]EngineCfg{}
+		}
+		// The chat-level drafter is the Mac's llama.cpp setup: an entry that has one keeps llamacpp
+		// even when it lists only other engines (cyber, uncensored add strata for the PC).
+		if _, ok := c.Engines["llamacpp"]; !ok && (c.Drafter != "" || len(c.Engines) == 0) {
+			c.Engines["llamacpp"] = EngineCfg{Drafter: c.Drafter}
 		}
 		for name, cfg := range c.Engines {
 			if _, err := engineByName(name); err != nil {

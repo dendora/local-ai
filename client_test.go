@@ -134,8 +134,8 @@ func TestMergeOpencodePcProviderAndPort(t *testing.T) {
 	if pc.Options["baseURL"] != "http://sdnspc:15240/v1" || pc.Options["timeout"] != float64(600000) {
 		t.Errorf("pc options %v", pc.Options)
 	}
-	if len(pc.Models) != 1 || pc.Models["qwen4"] == nil {
-		t.Errorf("pc models %v (only qwen4 has PC engine settings)", pc.Models)
+	if len(pc.Models) != 2 || pc.Models["qwen4"] == nil || pc.Models["qwen4-cyber"] == nil {
+		t.Errorf("pc models %v (qwen4 and cyber have PC engine settings)", pc.Models)
 	}
 	if added, _ := mergeOpencode(r, p, "http://sdnspc:15240", true); len(added) != 0 {
 		t.Errorf("second run adds %v", added)

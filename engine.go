@@ -175,7 +175,7 @@ func strataBin() (string, error) {
 func (strata) Available() error { _, err := strataBin(); return err }
 func (strata) Args(r Run, o Opts) []string {
 	return []string{
-		"launch", "--model-path", r.Chat.paths()[0],
+		"launch", "--model-path", strataModelPath(r),
 		"--family", r.Cfg.Family, "--model", r.Cfg.Model,
 		"--context", strconv.Itoa(o.Ctx), "--vision", "off", "--access", "local",
 		"--port", strconv.Itoa(o.Port), "--yes", "--no-tui",
@@ -184,6 +184,9 @@ func (strata) Args(r Run, o Opts) []string {
 func (e strata) Start(r Run, o Opts) (*exec.Cmd, error) {
 	bin, err := strataBin()
 	if err != nil {
+		return nil, err
+	}
+	if err := linkStrataNames(r); err != nil {
 		return nil, err
 	}
 	return startWith(e, bin, r, o, "strata")
@@ -225,3 +228,40 @@ func readState(home string) (chatState, bool) {
 }
 
 func engineList() string { return strings.Join(engineNames, "|") }
+
+// strataModelPath is the first chat file, under Strata's expected name when the registry gives one.
+func strataModelPath(r Run) string {
+	if len(r.Cfg.Names) == 0 {
+		return r.Chat.paths()[0]
+	}
+	return filepath.Join(r.Chat.Dir, ".strata", r.Cfg.Names[0])
+}
+
+// linkStrataNames hardlinks the chat files under Strata's names (no extra disk space, no admin rights).
+// A link that already points at the right file is kept; anything else under that name is replaced.
+func linkStrataNames(r Run) error {
+	if len(r.Cfg.Names) == 0 {
+		return nil
+	}
+	src := r.Chat.paths()
+	if len(r.Cfg.Names) != len(src) {
+		return fmt.Errorf("%s: strata names (%d) do not match the files (%d)", r.Key, len(r.Cfg.Names), len(src))
+	}
+	dir := filepath.Join(r.Chat.Dir, ".strata")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	for i, name := range r.Cfg.Names {
+		dst := filepath.Join(dir, name)
+		if a, err := os.Stat(src[i]); err != nil {
+			return err
+		} else if b, err := os.Stat(dst); err == nil && os.SameFile(a, b) {
+			continue
+		}
+		os.Remove(dst)
+		if err := os.Link(src[i], dst); err != nil {
+			return fmt.Errorf("link %s for strata: %w", name, err)
+		}
+	}
+	return nil
+}

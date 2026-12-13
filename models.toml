@@ -12,6 +12,11 @@ ctx = 65536
 drafter = "mtp-q4"
 opencode_id = "qwen4-cyber"
 
+[chat.cyber.engines.strata]   # same GSQ-RCO layout as the base model; Strata knows it by its base name
+family = "qwen4-35b-a3b"
+model = "gsq-rco-iq3_xxs"
+names = ["Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf", "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf"]
+
 [chat.uncensored]
 name = "Qwen4 35B A3B Uncensored (IQ3_XXS)"
 dir = "~/models/qwen4-uncensored"

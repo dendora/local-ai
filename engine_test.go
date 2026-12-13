@@ -111,3 +111,48 @@ func TestHostDefaultAndEngineOverride(t *testing.T) {
 		t.Errorf("partial host.toml: %+v %v", h, err)
 	}
 }
+
+// Strata knows a model by its file names: lai hardlinks the files under those names in <dir>/.strata.
+func TestStrataNamesHardlinks(t *testing.T) {
+	dir := t.TempDir()
+	c := Chat{Dir: dir, Files: []File{{URL: "https://x/Cyber-1.gguf"}, {URL: "https://x/Cyber-2.gguf"}}}
+	for _, p := range c.paths() {
+		os.WriteFile(p, []byte(p), 0o644)
+	}
+	r := Run{Key: "cyber", Chat: c, Cfg: EngineCfg{Family: "f", Model: "m", Names: []string{"Base-1.gguf", "Base-2.gguf"}}}
+	if got := (strata{}).Args(r, Opts{Ctx: 4096, Port: 15241})[2]; got != filepath.Join(dir, ".strata", "Base-1.gguf") {
+		t.Errorf("--model-path %s", got)
+	}
+	for i := 0; i < 2; i++ { // second run keeps the links
+		if err := linkStrataNames(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, n := range r.Cfg.Names {
+		a, _ := os.Stat(c.paths()[i])
+		b, err := os.Stat(filepath.Join(dir, ".strata", n))
+		if err != nil || !os.SameFile(a, b) {
+			t.Errorf("%s is not a hardlink of %s: %v", n, c.paths()[i], err)
+		}
+	}
+	r.Cfg.Names = r.Cfg.Names[:1]
+	if err := linkStrataNames(r); err == nil {
+		t.Error("names/files count mismatch must fail")
+	}
+}
+
+// cyber keeps today's llama.cpp run on the Mac next to its new strata settings.
+func TestCyberKeepsLlamacppWithStrata(t *testing.T) {
+	r, err := LoadRegistry(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []string{"llamacpp", "strata"} {
+		if _, err := r.Run("cyber", e); err != nil {
+			t.Error(err)
+		}
+	}
+	if run, _ := r.Run("cyber", "llamacpp"); !run.HasDrafter {
+		t.Error("cyber on llamacpp lost its MTP drafter")
+	}
+}

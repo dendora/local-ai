@@ -317,8 +317,8 @@ func TestControlAPI(t *testing.T) {
 	if err := call(c, "POST", srv.URL+"/lai/load", map[string]string{"model": "nope"}, nil); err == nil || !strings.Contains(err.Error(), "404") {
 		t.Errorf("unknown: %v", err)
 	}
-	if err := call(c, "POST", srv.URL+"/lai/load", map[string]string{"model": "cyber"}, nil); err == nil || !strings.Contains(err.Error(), "no settings for engine \"strata\"") {
-		t.Errorf("cyber on strata: %v", err)
+	if err := call(c, "POST", srv.URL+"/lai/load", map[string]string{"model": "uncensored"}, nil); err == nil || !strings.Contains(err.Error(), "no settings for engine \"strata\"") {
+		t.Errorf("uncensored on strata: %v", err)
 	}
 	if err := call(c, "GET", srv.URL+"/lai/status", nil, &st); err != nil || st.Model != "qwen4" {
 		t.Errorf("status: %v %+v", err, st)
