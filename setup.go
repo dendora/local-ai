@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -26,8 +27,12 @@ func runSetup(reg *Registry, home string, args []string) error {
 	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
 	dry := fs.Bool("dry-run", false, "show what would be done, change nothing")
 	engineFlag := fs.String("engine", "", "chat engine to install: "+engineList()+" (default: host.toml)")
+	serverFlag := fs.Bool("server", false, "Windows: print the admin command that starts lai server at boot")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *serverFlag {
+		return printServerSetup()
 	}
 	host, err := LoadHost(home)
 	if err != nil {
@@ -48,12 +53,12 @@ func runSetup(reg *Registry, home string, args []string) error {
 			func() error { return host.WriteIfMissing(home) },
 			"write engine = " + host.Engine + ", gpu = " + host.GPU})
 	if runtime.GOOS == "darwin" { // OpenCode runs on the Mac; the PC is reached through an SSH tunnel
-		steps = append(steps, step{"OpenCode entries", func() bool { added, _ := mergeOpencode(reg, ocPath, false); return len(added) == 0 },
+		steps = append(steps, step{"OpenCode entries", func() bool { added, _ := mergeOpencode(reg, ocPath, host.Server, false); return len(added) == 0 },
 			func() error {
-				added, err := mergeOpencode(reg, ocPath, true)
+				added, err := mergeOpencode(reg, ocPath, host.Server, true)
 				fmt.Println("     added:", strings.Join(added, ", "))
 				return err
-			}, "add missing local/* models to " + ocPath})
+			}, "point local at :15240, add pc when host.toml has a server, add missing models in " + ocPath})
 	}
 	for _, s := range steps {
 		switch {
@@ -94,34 +99,80 @@ func sh(dir, name string, args ...string) error {
 	return c.Run()
 }
 
-// mergeOpencode adds the registry's chat models to provider.local.models in opencode.json,
-// keeping everything already there. It writes only when write is true and something was added.
-func mergeOpencode(reg *Registry, path string, write bool) ([]string, error) {
+// openCodeTimeout lets a first request survive a model auto-load on the server (ms).
+const openCodeTimeout = 600000
+
+// mergeOpencode keeps everything in opencode.json and adds what is missing: the local provider on
+// 127.0.0.1:15240 (the old :8080 address is moved, other addresses stay), the registry's models with an
+// OpenCode id, and, when server is set, a pc provider with the models that have engine settings for a PC
+// (anything besides llamacpp). Both get options.timeout. It writes only when write is true and something changed.
+func mergeOpencode(reg *Registry, path, server string, write bool) ([]string, error) {
 	cfg := map[string]any{"$schema": "https://opencode.ai/config.json"}
 	if b, err := os.ReadFile(path); err == nil {
 		if err := json.Unmarshal(b, &cfg); err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 	}
+	var added []string
 	provider := sub(cfg, "provider")
 	local := sub(provider, "local")
+	localURL := fmt.Sprintf("http://127.0.0.1:%d/v1", portChat)
 	if _, ok := local["npm"]; !ok {
 		local["npm"] = "@ai-sdk/openai-compatible"
 		local["name"] = "Local (llama.cpp)"
-		local["options"] = map[string]any{"baseURL": fmt.Sprintf("http://127.0.0.1:%d/v1", portChat)}
+		added = append(added, "provider local")
+	}
+	opts := sub(local, "options")
+	if u, ok := opts["baseURL"].(string); !ok || u == "" || u == "http://127.0.0.1:8080/v1" {
+		if u != localURL {
+			opts["baseURL"] = localURL
+			added = append(added, "local baseURL "+localURL)
+		}
+	}
+	if _, ok := opts["timeout"]; !ok {
+		opts["timeout"] = openCodeTimeout
+		added = append(added, "local timeout")
 	}
 	models := sub(local, "models")
-	var added []string
 	for _, k := range sortedKeys(reg.Chat) {
 		c := reg.Chat[k]
 		if _, ok := models[c.OpencodeID]; ok || c.OpencodeID == "" {
 			continue
 		}
-		models[c.OpencodeID] = map[string]any{
-			"name": c.Name + " (lai chat " + k + ")", "tool_call": true, "reasoning": true,
-			"limit": map[string]any{"context": c.Ctx, "output": 8192},
-		}
+		models[c.OpencodeID] = openCodeModel(c, k)
 		added = append(added, c.OpencodeID)
+	}
+	if server != "" {
+		pc := sub(provider, "pc")
+		if _, ok := pc["npm"]; !ok {
+			pc["npm"] = "@ai-sdk/openai-compatible"
+			pc["name"] = "PC (lai server)"
+			added = append(added, "provider pc")
+		}
+		popts := sub(pc, "options")
+		if _, ok := popts["baseURL"]; !ok {
+			popts["baseURL"] = server + "/v1"
+			added = append(added, "pc baseURL "+server+"/v1")
+		}
+		if _, ok := popts["timeout"]; !ok {
+			popts["timeout"] = openCodeTimeout
+			added = append(added, "pc timeout")
+		}
+		pcModels := sub(pc, "models")
+		for _, k := range sortedKeys(reg.Chat) {
+			c := reg.Chat[k]
+			if !runsOnServer(c) {
+				continue
+			}
+			id := c.OpencodeID
+			if id == "" {
+				id = k
+			}
+			if _, ok := pcModels[id]; !ok {
+				pcModels[id] = openCodeModel(c, k)
+				added = append(added, "pc/"+id)
+			}
+		}
 	}
 	if !write || len(added) == 0 {
 		return added, nil
@@ -133,6 +184,23 @@ func mergeOpencode(reg *Registry, path string, write bool) ([]string, error) {
 	return added, os.WriteFile(path, append(b, '\n'), 0o644)
 }
 
+// runsOnServer: the model has settings for an engine a PC runs (all but llamacpp, which is the Mac's).
+func runsOnServer(c Chat) bool {
+	for e := range c.Engines {
+		if e != "llamacpp" {
+			return true
+		}
+	}
+	return false
+}
+
+func openCodeModel(c Chat, key string) map[string]any {
+	return map[string]any{
+		"name": c.Name + " (lai chat " + key + ")", "tool_call": true, "reasoning": true,
+		"limit": map[string]any{"context": c.Ctx, "output": 8192},
+	}
+}
+
 // sub returns m[key] as a map, creating it when missing.
 func sub(m map[string]any, key string) map[string]any {
 	if s, ok := m[key].(map[string]any); ok {
@@ -141,4 +209,37 @@ func sub(m map[string]any, key string) map[string]any {
 	s := map[string]any{}
 	m[key] = s
 	return s
+}
+
+// serverAdminCommand is the one PowerShell line (run as administrator, once) that registers the boot task
+// for `lai server` and opens TCP 15240 to the tailnet only. exe is the full path of lai.exe.
+func serverAdminCommand(user, exe string) string {
+	q := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+	return strings.Join([]string{
+		"$a = New-ScheduledTaskAction -Execute " + q(exe) + " -Argument 'server'",
+		"$t = New-ScheduledTaskTrigger -AtStartup",
+		"$p = New-ScheduledTaskPrincipal -UserId " + q(user) + " -LogonType S4U",
+		"$s = New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries",
+		"Register-ScheduledTask -TaskName 'lai server' -Action $a -Trigger $t -Principal $p -Settings $s -Force",
+		"Remove-NetFirewallRule -DisplayName 'lai server' -ErrorAction SilentlyContinue",
+		fmt.Sprintf("New-NetFirewallRule -DisplayName 'lai server' -Direction Inbound -Action Allow -Protocol TCP -LocalPort %d -RemoteAddress 100.64.0.0/10 -Profile Any", portChat),
+		"Start-ScheduledTask -TaskName 'lai server'",
+	}, "; ")
+}
+
+// printServerSetup prints the admin command; lai itself never elevates.
+func printServerSetup() error {
+	if runtime.GOOS != "windows" {
+		return fmt.Errorf("--server is for the Windows PC")
+	}
+	u, err := user.Current()
+	if err != nil {
+		return err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("needs admin once; paste this into an elevated PowerShell:\n\n%s\n", serverAdminCommand(u.Username, exe))
+	return nil
 }

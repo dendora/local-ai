@@ -206,8 +206,8 @@ func TestMergeOpencodeKeepsExisting(t *testing.T) {
 	r := testRegistry(t)
 	p := filepath.Join(t.TempDir(), "opencode.json")
 	os.WriteFile(p, []byte(`{"provider":{"local":{"npm":"x","models":{"inkling":{"name":"Inkling"},"qwen4-cyber":{"name":"mine"}}}},"other":1}`), 0o644)
-	added, err := mergeOpencode(r, p, true)
-	if err != nil || !reflect.DeepEqual(added, []string{"qwen4-uncensored"}) {
+	added, err := mergeOpencode(r, p, "", true)
+	if err != nil || !reflect.DeepEqual(added, []string{"local baseURL http://127.0.0.1:15240/v1", "local timeout", "qwen4-uncensored"}) {
 		t.Fatalf("added %v, err %v", added, err)
 	}
 	b, _ := os.ReadFile(p)
@@ -216,7 +216,7 @@ func TestMergeOpencodeKeepsExisting(t *testing.T) {
 			t.Errorf("missing %s in %s", s, b)
 		}
 	}
-	if added, _ := mergeOpencode(r, p, true); len(added) != 0 {
+	if added, _ := mergeOpencode(r, p, "", true); len(added) != 0 {
 		t.Errorf("second run must add nothing, got %v", added)
 	}
 }

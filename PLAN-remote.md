@@ -1,6 +1,12 @@
 # Plan: thin `lai server` on the PC, the Mac as client (over the tailnet)
 
-Status: draft for review. Builds on PLAN-engines.md (branch `feat/engines`).
+Status: implemented on branch `feat/remote` (everything except the on-machine acceptance checks 2-7, which need the PC and the tailnet).
+Deviations: `lai stop` on the PC stops the engine (port 15241, or Strata via its state file) and leaves the server running;
+a model unloads explicitly even with requests in flight (only swaps are blocked); the `pc` OpenCode models are the registry
+chats with settings for a non-llamacpp engine (now `qwen4`, id = key); `lai setup --server` prints the admin command on
+Windows only and also starts the task; engine output goes to `~/.cache/lai/server.log`; a 30 s tick probes `/health`
+so a dead Strata server shows as `idle` with an error; Mac keep-awake is `caffeinate -i -w`.
+Status of the original text: draft for review. Builds on PLAN-engines.md (branch `feat/engines`).
 
 ## Goal
 

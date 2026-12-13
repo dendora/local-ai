@@ -43,6 +43,16 @@ Per-model engine settings live in `models.toml` under `[chat.X.engines.<engine>]
 
 On Windows (NVIDIA, build with `go build`), `lai setup` installs the chosen engine under `%LOCALAPPDATA%` without admin rights, `lai chat|stop|status|list|pull|bench` work, and `lai image`, `lai img` and the ComfyUI setup steps print "not supported on Windows yet". Details: [PLAN-engines.md](./PLAN-engines.md).
 
+## Remote: `lai server` on the PC, the Mac as client
+
+The Windows PC runs `lai server` from boot: it listens on the tailnet address only (`tailscale ip -4`, port 15240), holds no GPU memory until asked, runs the engine on 127.0.0.1:15241 and unloads after `idle_minutes` (default 20) without a request. No API key: the tailnet ACL is the gate.
+
+- API: `POST /lai/load {"model","engine"}`, `POST /lai/unload`, `GET /lai/status`; everything under `/v1/` is proxied to the engine. A `/v1` request naming a model (registry key or OpenCode id) loads it first; another model while a request is in flight gets 409, an unknown one 404, none with nothing loaded 503.
+- PC: `lai setup --server` prints one PowerShell command to run once as admin (boot task + firewall rule for the tailnet range). `lai` never elevates itself.
+- Mac: put `server = "http://sdnspc:15240"` in `~/.config/lai/host.toml`; then `lai load qwen4 [--engine E]`, `lai unload`, `lai status` and `lai bench qwen4` talk to the PC (`--local` runs them on the Mac). `lai setup` adds the OpenCode `pc` provider (`pc/qwen4`); `local` now points at `127.0.0.1:15240`.
+
+Details and tests: [PLAN-remote.md](./PLAN-remote.md).
+
 ## Models
 
 Defined in [models.toml](./models.toml) (override with `~/.config/lai/models.toml`):
