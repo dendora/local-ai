@@ -215,7 +215,11 @@ func runServer(reg *Registry, home string, args []string) error {
 	if err != nil {
 		return err
 	}
-	ln, err := net.Listen("tcp", addr)
+	wait := time.Duration(0)
+	if os.Getenv(restartEnv) == "1" {
+		wait = 30 * time.Second // started by an update: the old server may still be closing the port
+	}
+	ln, err := listenRetry(addr, wait, 250*time.Millisecond)
 	if err != nil {
 		return err
 	}
@@ -247,7 +251,12 @@ func runServer(reg *Registry, home string, args []string) error {
 		}
 		st.FreeMemory = freeMemory()
 	}
-	srv := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second}
+	if u, err := newUpdater(); err == nil {
+		s.Updater = u
+		s.Restart = func() { restartServer(m, srv, u.exe) }
+	}
+	srv.Handler = s.Handler()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go func() {

@@ -373,6 +373,7 @@ func launchAgentPlist(exe, listen, logPath string) string {
   <key>Label</key><string>` + launchAgentLabel + `</string>
   <key>ProgramArguments</key>
   <array>` + args.String() + `</array>
+  <key>EnvironmentVariables</key><dict><key>LAI_SUPERVISED</key><string>1</string></dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>StandardOutPath</key><string>` + xmlEscape(logPath) + `</string>
@@ -382,7 +383,7 @@ func launchAgentPlist(exe, listen, logPath string) string {
 `
 }
 
-// systemdUnit is the user unit that runs `lai server` and restarts it when it fails.
+// systemdUnit is the user unit that runs `lai server` and always restarts it (exit 75 is an update: LAI_SUPERVISED=1).
 func systemdUnit(exe, listen string) string {
 	quote := func(s string) string {
 		if strings.ContainsAny(s, " \t\"'\\") {
@@ -394,5 +395,5 @@ func systemdUnit(exe, listen string) string {
 	for _, a := range append([]string{exe}, serverArgs(listen)...) {
 		parts = append(parts, quote(a))
 	}
-	return "[Unit]\nDescription=lai server\n\n[Service]\nExecStart=" + strings.Join(parts, " ") + "\nRestart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n"
+	return "[Unit]\nDescription=lai server\n\n[Service]\nExecStart=" + strings.Join(parts, " ") + "\nEnvironment=LAI_SUPERVISED=1\nRestart=always\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n"
 }
