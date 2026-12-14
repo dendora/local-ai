@@ -44,21 +44,26 @@ func (p *engineProc) Stop() error {
 
 // waitHealthy polls base/health until it answers 200, the child exits (done closes) or the timeout passes.
 func waitHealthy(base string, timeout, every time.Duration, done <-chan struct{}) error {
+	return waitURL("engine", base+"/health", timeout, every, done)
+}
+
+// waitURL polls url (what: the name for errors) until it answers 200, the child exits (done closes) or the timeout passes.
+func waitURL(what, url string, timeout, every time.Duration, done <-chan struct{}) error {
 	deadline := time.Now().Add(timeout)
 	c := http.Client{Timeout: 3 * time.Second}
 	for {
-		if resp, err := c.Get(base + "/health"); err == nil {
+		if resp, err := c.Get(url); err == nil {
 			resp.Body.Close()
 			if resp.StatusCode == 200 {
 				return nil
 			}
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("engine not healthy after %s", timeout)
+			return fmt.Errorf("%s not healthy after %s", what, timeout)
 		}
 		select {
 		case <-done:
-			return errors.New("engine exited while starting")
+			return fmt.Errorf("%s exited while starting", what)
 		case <-time.After(every):
 		}
 	}
@@ -171,17 +176,16 @@ func runServer(reg *Registry, home string, args []string) error {
 	target, _ := url.Parse(engineBase())
 	m := newManager(realClock{}, startReal(reg, host, home), host.Engine, time.Duration(host.IdleMinutes)*time.Minute)
 	m.awake = keepAwake
-	m.probe = func() bool {
-		c := http.Client{Timeout: 5 * time.Second}
-		resp, err := c.Get(engineBase() + "/health")
-		if err != nil {
-			return false
-		}
-		resp.Body.Close()
-		return resp.StatusCode == 200
+	m.probe = probeURL(engineBase() + "/health")
+	env := realEnv()
+	if _, ok := reg.Image[defaultImageModel]; ok {
+		m.startImg = startComfy(home)
+		m.probeImg = probeURL(comfyBase() + "/system_stats")
+	}
+	if env.UsedVRAMMB != nil {
+		m.gpuFree = func() error { return waitGPUFree(env.UsedVRAMMB, gpuFreeMaxMB, gpuFreeTimeout, time.Second) }
 	}
 	s := newServer(m, reg, host, target)
-	env := realEnv()
 	s.Extra = func(st *Status) {
 		if env.FreeVRAMMB != nil {
 			if mb, err := env.FreeVRAMMB(); err == nil {

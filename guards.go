@@ -9,6 +9,7 @@ import (
 const (
 	portChat   = 15240 // lai chat on the Mac, lai server on the PC
 	portEngine = 15241 // the engine behind lai server
+	portImage  = 15242 // ComfyUI behind lai server (loopback only)
 	portComfy  = 8188
 	portWeb    = 8189
 
@@ -21,6 +22,7 @@ type Env struct {
 	PortOwner  func(port int) string // "" when the port is free, else "name (pid N)"
 	WiredMB    func() (int, error)   // nil where there is no wired-limit guard (Windows)
 	FreeVRAMMB func() (int, error)   // nil where unknown (Mac: unified memory)
+	UsedVRAMMB func() (int, error)   // GPU memory in use; nil where unknown
 }
 
 // portOwner formats the listener on a port as "name (pid N)"; "" when free.
