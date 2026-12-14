@@ -16,6 +16,8 @@ type Host struct {
 	GPU    string `toml:"gpu"`    // "metal", "cuda" or "cpu"
 	// IdleMinutes is how long lai server keeps an unused model loaded.
 	IdleMinutes int `toml:"idle_minutes"`
+	// Listen is lai server's address when --listen is not given (same values as --listen).
+	Listen string `toml:"listen"`
 }
 
 func hostPath(home string) string { return filepath.Join(home, ".config", "lai", "host.toml") }

@@ -202,6 +202,9 @@ func runServer(reg *Registry, home string, args []string) error {
 	if err != nil {
 		return err
 	}
+	if *listen == "" {
+		*listen = host.Listen // host.toml: listen = "tailscale" changes an autostarted server without touching its task
+	}
 	addr, err := listenAddr(*listen, tailscaleIP)
 	if err != nil {
 		return err
