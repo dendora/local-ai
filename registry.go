@@ -29,6 +29,11 @@ type Chat struct {
 	Ctx        int    `toml:"ctx"`
 	Drafter    string `toml:"drafter"` // old entries: the llamacpp drafter (see Engines)
 	OpencodeID string `toml:"opencode_id"`
+	// PC names the key of this model's build on the PC ("uncensored-gsq"): on a lai server this name
+	// (and its OpenCode id) runs that build. Empty: the same key runs there when it has PC engine settings.
+	PC string `toml:"pc"`
+	// PCOnly: llamacpp settings exist (for `lai load --engine llamacpp` on the PC) but the Mac does not run it.
+	PCOnly bool `toml:"pc_only"`
 	// Engines holds run settings per engine ([chat.X.engines.<engine>]). An entry without
 	// any means llamacpp with the old top-level drafter, filled in by LoadRegistry.
 	Engines map[string]EngineCfg `toml:"engines"`
@@ -128,6 +133,14 @@ func LoadRegistry(home string) (*Registry, error) {
 		}
 		r.Chat[k] = c
 	}
+	for k, c := range r.Chat {
+		if c.PC == "" {
+			continue
+		}
+		if t, ok := r.Chat[c.PC]; !ok || c.PC == k || t.PC != "" {
+			return nil, fmt.Errorf("models.toml: chat.%s: pc = %q must name another chat model without its own pc", k, c.PC)
+		}
+	}
 	for k, d := range r.Drafters {
 		d.Dir = expand(d.Dir, home)
 		r.Drafters[k] = d
@@ -206,6 +219,80 @@ func (im Image) serverImage() bool { return im.Workflow != "" }
 
 // defaultImageModel is what lai img asks a server for without --model.
 const defaultImageModel = "klein"
+
+// pcKey is the registry key a lai server runs for key (see Chat.PC).
+func (r *Registry) pcKey(key string) string {
+	if c, ok := r.Chat[key]; ok && c.PC != "" {
+		return c.PC
+	}
+	return key
+}
+
+// pcTarget reports whether another model names key as its PC build (so key is not listed on its own).
+func (r *Registry) pcTarget(key string) bool {
+	for _, c := range r.Chat {
+		if c.PC == key {
+			return true
+		}
+	}
+	return false
+}
+
+// runsOnMac: a llamacpp chat model, or a local (ComfyUI on the Mac) image model.
+func (r *Registry) runsOnMac(key string) bool {
+	if c, ok := r.Chat[key]; ok {
+		_, ll := c.Engines["llamacpp"]
+		return ll && !c.PCOnly
+	}
+	im, ok := r.Image[key]
+	return ok && !im.serverImage()
+}
+
+// runsOnPC: a model with a PC build or non-llamacpp engine settings, or a picture model a server makes.
+func (r *Registry) runsOnPC(key string) bool {
+	if c, ok := r.Chat[key]; ok {
+		return c.PC != "" || c.ownPC()
+	}
+	im, ok := r.Image[key]
+	return ok && im.serverImage()
+}
+
+// ownPC: the model has settings for an engine a PC runs (anything but llamacpp), or is PC-only.
+func (c Chat) ownPC() bool {
+	if c.PCOnly {
+		return true
+	}
+	for e := range c.Engines {
+		if e != "llamacpp" {
+			return true
+		}
+	}
+	return false
+}
+
+// pcRun resolves a chat model for the engine a PC runs: the host's default when the model has settings
+// for it, else its first non-llamacpp engine. The files it needs are Run.files (no drafter Strata does not use).
+func (r *Registry) pcRun(key, hostEngine string) (Run, bool) {
+	c, ok := r.Chat[key]
+	if !ok {
+		return Run{}, false
+	}
+	name := hostEngine
+	if _, has := c.Engines[name]; !has {
+		name = ""
+		for _, e := range sortedKeys(c.Engines) {
+			if e != "llamacpp" {
+				name = e
+				break
+			}
+		}
+	}
+	if name == "" {
+		return Run{}, false
+	}
+	run, err := r.Run(key, name)
+	return run, err == nil
+}
 
 func (d Drafter) path() string { return filepath.Join(d.Dir, d.File.LocalName()) }
 

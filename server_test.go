@@ -86,7 +86,8 @@ func newTestManager(f *fakeStarter) (*Manager, *fakeClock) {
 func TestResolveModel(t *testing.T) {
 	reg := testRegistry(t)
 	for in, want := range map[string]string{
-		"qwen4": "qwen4", "cyber": "cyber", "qwen4-cyber": "cyber", "qwen4-uncensored": "uncensored",
+		"qwen4": "qwen4", "cyber": "cyber", "qwen4-cyber": "cyber", "qwen4-uncensored": "uncensored-gsq", "uncensored": "uncensored-gsq",
+		"uncensored-gsq": "uncensored-gsq", "qwen4-uncensored-gsq": "uncensored-gsq",
 	} {
 		if got, ok := resolveModel(reg, in); !ok || got != want {
 			t.Errorf("%s -> %q %v, want %q", in, got, ok, want)
@@ -317,11 +318,17 @@ func TestControlAPI(t *testing.T) {
 	if err := call(c, "POST", srv.URL+"/lai/load", map[string]string{"model": "nope"}, nil); err == nil || !strings.Contains(err.Error(), "404") {
 		t.Errorf("unknown: %v", err)
 	}
-	if err := call(c, "POST", srv.URL+"/lai/load", map[string]string{"model": "uncensored"}, nil); err == nil || !strings.Contains(err.Error(), "no settings for engine \"strata\"") {
-		t.Errorf("uncensored on strata: %v", err)
+	if err := call(c, "POST", srv.URL+"/lai/load", map[string]string{"model": "uncensored-gsq", "engine": "llamacpp"}, nil); err == nil || !strings.Contains(err.Error(), "no settings for engine \"llamacpp\"") {
+		t.Errorf("gsq on llamacpp: %v", err)
 	}
 	if err := call(c, "GET", srv.URL+"/lai/status", nil, &st); err != nil || st.Model != "qwen4" {
 		t.Errorf("status: %v %+v", err, st)
+	}
+	// one name per model: uncensored, its OpenCode id and the old gsq names all load the GSQ build
+	for _, name := range []string{"uncensored", "qwen4-uncensored", "uncensored-gsq", "qwen4-uncensored-gsq"} {
+		if err := call(c, "POST", srv.URL+"/lai/load", map[string]string{"model": name}, &st); err != nil || st.Model != "uncensored-gsq" || st.Engine != "strata" {
+			t.Errorf("load %s: %v %+v", name, err, st)
+		}
 	}
 	if err := call(c, "POST", srv.URL+"/lai/unload", nil, &st); err != nil || st.State != stIdle || f.alive.Load() != 0 {
 		t.Errorf("unload: %v %+v", err, st)

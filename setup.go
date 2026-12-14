@@ -114,8 +114,9 @@ const openCodeTimeout = 600000
 
 // mergeOpencode keeps everything in opencode.json and adds what is missing: the local provider on
 // 127.0.0.1:15240 (the old :8080 address is moved, other addresses stay), the registry's models with an
-// OpenCode id, and, when server is set, a pc provider with the models that have engine settings for a PC
-// (anything besides llamacpp). Both get options.timeout. It writes only when write is true and something changed.
+// OpenCode id, and, when server is set, a pc provider with the models that run on the PC
+// (engine settings besides llamacpp, or a pc build: uncensored is pc/qwen4-uncensored; an existing
+// pc/qwen4-uncensored-gsq entry stays). Both get options.timeout. It writes only when write is true and something changed.
 func mergeOpencode(reg *Registry, path, server string, write bool) ([]string, error) {
 	cfg := map[string]any{"$schema": "https://opencode.ai/config.json"}
 	if b, err := os.ReadFile(path); err == nil {
@@ -149,7 +150,7 @@ func mergeOpencode(reg *Registry, path, server string, write bool) ([]string, er
 		if _, ok := models[c.OpencodeID]; ok || c.OpencodeID == "" {
 			continue
 		}
-		if _, ok := c.Engines["llamacpp"]; !ok { // the Mac runs llama.cpp; a Strata-only model is the PC's
+		if !reg.runsOnMac(k) { // the Mac runs llama.cpp; a Strata-only model is the PC's
 			continue
 		}
 		models[c.OpencodeID] = openCodeModel(c, k)
@@ -174,18 +175,19 @@ func mergeOpencode(reg *Registry, path, server string, write bool) ([]string, er
 		pcModels := sub(pc, "models")
 		for _, k := range sortedKeys(reg.Chat) {
 			c := reg.Chat[k]
-			if !runsOnServer(c) {
+			if !reg.runsOnPC(k) || reg.pcTarget(k) { // a PC build named by another model is listed under that name
 				continue
 			}
 			id := c.OpencodeID
 			if id == "" {
 				id = k
 			}
+			t := reg.Chat[reg.pcKey(k)] // the build the PC runs: its name, context and picture reader
 			if _, ok := pcModels[id]; !ok {
-				pcModels[id] = openCodeModel(c, k)
+				pcModels[id] = openCodeModel(t, k)
 				added = append(added, "pc/"+id)
 			}
-			if m, ok := pcModels[id].(map[string]any); ok && c.Engines["strata"].Vision && m["attachment"] == nil {
+			if m, ok := pcModels[id].(map[string]any); ok && t.Engines["strata"].Vision && m["attachment"] == nil {
 				m["attachment"] = true // OpenCode then offers image input for this model
 				m["modalities"] = map[string]any{"input": []any{"text", "image"}, "output": []any{"text"}}
 				added = append(added, "pc/"+id+" images")
@@ -200,16 +202,6 @@ func mergeOpencode(reg *Registry, path, server string, write bool) ([]string, er
 		return nil, err
 	}
 	return added, os.WriteFile(path, append(b, '\n'), 0o644)
-}
-
-// runsOnServer: the model has settings for an engine a PC runs (all but llamacpp, which is the Mac's).
-func runsOnServer(c Chat) bool {
-	for e := range c.Engines {
-		if e != "llamacpp" {
-			return true
-		}
-	}
-	return false
 }
 
 func openCodeModel(c Chat, key string) map[string]any {

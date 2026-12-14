@@ -376,14 +376,15 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
-// resolveModel maps a model name from a request to a registry chat key: the key itself or the OpenCode id.
+// resolveModel maps a model name from a request to the registry chat key this server runs: the key itself
+// or the OpenCode id, then the model's PC build (Chat.PC: uncensored -> uncensored-gsq).
 func resolveModel(reg *Registry, name string) (string, bool) {
 	if _, ok := reg.Chat[name]; ok {
-		return name, true
+		return reg.pcKey(name), true
 	}
 	for _, k := range sortedKeys(reg.Chat) {
 		if id := reg.Chat[k].OpencodeID; id != "" && id == name {
-			return k, true
+			return reg.pcKey(k), true
 		}
 	}
 	return "", false
