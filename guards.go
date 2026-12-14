@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bufio"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 )
@@ -129,4 +131,33 @@ func parseTasklist(out string) string {
 // parseNvidiaSmi reads `nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits` (MiB, one line per GPU).
 func parseNvidiaSmi(out string) (int, error) {
 	return strconv.Atoi(strings.TrimSpace(strings.SplitN(strings.TrimSpace(out), "\n", 2)[0]))
+}
+
+// checkWiredAtStart warns when the GPU memory limit is too low for the chat models (macOS) and, when lai server
+// was started from a terminal, offers to run the sysctl through sudo now (sudo asks for the password; lai never
+// elevates on its own). The setting lasts until reboot; lai setup prepares the boot LaunchDaemon that keeps it.
+func checkWiredAtStart(wired func() (int, error), in io.Reader, out io.Writer, interactive bool, run func(args ...string) error) {
+	if wired == nil {
+		return
+	}
+	mb, err := wired()
+	if err != nil || mb >= minWiredMB {
+		return
+	}
+	fmt.Fprintf(out, "lai server: GPU memory limit is %d MB, chat models need %d: loads will be refused until it is raised.\n  run: %s   (until reboot; lai setup keeps it across reboots)\n", mb, minWiredMB, wiredLine)
+	if !interactive {
+		return
+	}
+	fmt.Fprint(out, "Run it now with sudo? [y/N] ")
+	ans, _ := bufio.NewReader(in).ReadString('\n')
+	if a := strings.ToLower(strings.TrimSpace(ans)); a != "y" && a != "yes" {
+		return
+	}
+	if err := run(strings.Fields(wiredLine)...); err != nil {
+		fmt.Fprintln(out, "lai server: sudo failed:", err)
+		return
+	}
+	if mb, err := wired(); err == nil {
+		fmt.Fprintf(out, "lai server: GPU memory limit now %d MB\n", mb)
+	}
 }

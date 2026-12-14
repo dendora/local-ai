@@ -205,6 +205,12 @@ func runServer(reg *Registry, home string, args []string) error {
 	if *listen == "" {
 		*listen = host.Listen // host.toml: listen = "tailscale" changes an autostarted server without touching its task
 	}
+	stdin, _ := os.Stdin.Stat()
+	checkWiredAtStart(realEnv().WiredMB, os.Stdin, os.Stdout, stdin != nil && stdin.Mode()&os.ModeCharDevice != 0, func(a ...string) error {
+		c := exec.Command(a[0], a[1:]...)
+		c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+		return c.Run()
+	})
 	addr, err := listenAddr(*listen, tailscaleIP)
 	if err != nil {
 		return err

@@ -75,7 +75,7 @@ There is no API key. Anyone who can reach the port can load models, fill the dis
 
 The server decides from its engine and GPU, not from a machine kind. `lai models` shows the result per host.
 
-- macOS (Metal): llama.cpp with the flags measured on a 24 GB Mac (`--load-mode mmap --lazy-mode on ...`). A load fails with HTTP 409 and the `sudo sysctl iogpu.wired_limit_mb=19456` line while the GPU memory limit is too low (`lai setup` prepares a boot LaunchDaemon for it). Pictures: `qwen-image` through ComfyUI in `~/ComfyUI` (own `.venv`, listening on 127.0.0.1:15242).
+- macOS (Metal): `lai server` warns at start when the GPU memory limit is too low and, from a terminal, offers to run the `sudo sysctl` (sudo asks for the password). llama.cpp with the flags measured on a 24 GB Mac (`--load-mode mmap --lazy-mode on ...`). A load fails with HTTP 409 and the `sudo sysctl iogpu.wired_limit_mb=19456` line while the GPU memory limit is too low (`lai setup` prepares a boot LaunchDaemon for it). Pictures: `qwen-image` through ComfyUI in `~/ComfyUI` (own `.venv`, listening on 127.0.0.1:15242).
 - Windows or Linux with NVIDIA: the engine in host.toml (`strata` is the Windows default; `lai setup --engine E` installs one on Windows, per user). Pictures (`klein`, `zimage`) through ComfyUI under `%LOCALAPPDATA%\lai` (`lai setup --image`, no admin); on Linux `lai setup` reports what to install by hand.
 - One GPU slot: a chat engine or ComfyUI holds the card, never both. A chat request while ComfyUI is busy gets 409 `busy with image` and the other way round; an idle holder is stopped for the other. Image jobs run one at a time.
 
