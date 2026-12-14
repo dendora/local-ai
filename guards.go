@@ -7,7 +7,7 @@ import (
 )
 
 const (
-	portChat   = 15240 // lai chat on the Mac, lai server on the PC
+	portChat   = 15240 // lai serve on the Mac, lai server on the PC
 	portEngine = 15241 // the engine behind lai server
 	portImage  = 15242 // ComfyUI behind lai server (loopback only)
 	portComfy  = 8188

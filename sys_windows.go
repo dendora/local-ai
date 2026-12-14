@@ -37,6 +37,17 @@ func listener(port int) (string, int) {
 	return name, pid
 }
 
+// freeStalePort ends whatever still listens on port (an engine or ComfyUI left by a lai server that was
+// stopped hard, e.g. schtasks /end) and says what it ended; "" when the port was free.
+func freeStalePort(port int) string {
+	name, pid := listener(port)
+	if pid == 0 {
+		return ""
+	}
+	killPID(pid)
+	return fmt.Sprintf("%s (pid %d)", name, pid)
+}
+
 // killPID ends the process and its children (Windows has no SIGTERM for console programs).
 func killPID(pid int) error {
 	return exec.Command("taskkill", "/PID", strconv.Itoa(pid), "/T", "/F").Run()

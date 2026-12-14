@@ -26,6 +26,7 @@ files = [
 ctx = 32768
 drafter = "mtp-q4"
 opencode_id = "qwen4-uncensored"
+pc = "uncensored-gsq"   # on a lai server this name runs the GSQ-RCO build below
 
 # Uncensored for the PC: Abiray's OpenUncensored edit baked into ISTA-DASLab's GSQ-RCO layout, so Strata runs it.
 # Shard 2 (the n-gram table) is the same bytes as Cyber's: lai pull hardlinks it when Cyber is already there.
@@ -60,6 +61,7 @@ files = [
   # Strata's picture reader: it looks for this exact file (name, size, sha256) beside the model
   { url = "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/mmproj-BF16.gguf", sha256 = "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e" }, # 902822144 bytes
 ]
+pc_only = true   # the Mac does not run it (the llamacpp entry below is for the PC's `--engine llamacpp`)
 ctx = 65536   # Strata on the RTX 4060: 34K-token prompt 1906 tok/s prefill, 58 tok/s gen
 
 [chat.qwen4.engines.strata]

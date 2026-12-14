@@ -9,9 +9,10 @@ import (
 	"time"
 )
 
-func runChat(reg *Registry, home string, args []string) error {
+// runServe is `lai serve <model>`: the model as an API server on this machine (:15240).
+func runServe(reg *Registry, home string, args []string) error {
 	if len(args) == 0 || args[0][0] == '-' {
-		return fmt.Errorf("usage: lai chat <model> [--engine E] [--ctx N] [--port N] [-- engine args]")
+		return fmt.Errorf("usage: lai serve <model> [--engine E] [--ctx N] [--port N] [-- engine args]")
 	}
 	key := args[0]
 	c, ok := reg.Chat[key]
@@ -19,7 +20,7 @@ func runChat(reg *Registry, home string, args []string) error {
 		_, err := reg.Run(key, "")
 		return err
 	}
-	fs := flag.NewFlagSet("chat", flag.ContinueOnError)
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	ctx := fs.Int("ctx", c.Ctx, "context size")
 	port := fs.Int("port", portChat, "port")
 	engineFlag := fs.String("engine", "", "engine: "+engineList()+" (default: host.toml)")

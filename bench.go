@@ -19,7 +19,7 @@ func runBench(reg *Registry, home string, args []string) error {
 		return err
 	}
 	if len(args) != 1 {
-		return fmt.Errorf("usage: lai bench <model> [--engine E]   (the server must already run: lai chat / lai image)")
+		return fmt.Errorf("usage: lai bench <model> [--engine E]   (the server must already run: lai serve / lai image)")
 	}
 	if im, ok := reg.Image[args[0]]; ok {
 		if im.serverImage() {
@@ -51,7 +51,7 @@ func runBench(reg *Registry, home string, args []string) error {
 		label += " (" + name + ")"
 	}
 	if realEnv().PortOwner(portChat) == "" {
-		return fmt.Errorf("no server on :%d: start lai chat %s first", portChat, args[0])
+		return fmt.Errorf("no server on :%d: start lai serve %s first", portChat, args[0])
 	}
 	var sum float64
 	for i := 1; i <= 3; i++ {

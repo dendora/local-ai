@@ -99,3 +99,6 @@ func keepAwake() func() {
 	}
 	return func() { c.Process.Kill(); c.Wait() }
 }
+
+// freeStalePort is a no-op on the Mac: lai server runs on the PC, and lai stop handles the Mac's servers.
+func freeStalePort(int) string { return "" }

@@ -294,7 +294,7 @@ func TestPullLinksVerifiedTwin(t *testing.T) {
 }
 
 // Golden: the exact llama-server argv of today, as slices. Must stay identical on the Mac.
-func TestGoldenLlamaArgv(t *testing.T) {
+func TestGoldenServeArgv(t *testing.T) {
 	home := t.TempDir()
 	r, _ := LoadRegistry(home)
 	tail := []string{"--jinja", "--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0", "--host", "127.0.0.1", "--port", "15240"}

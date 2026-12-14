@@ -10,29 +10,32 @@ import (
 	"time"
 )
 
-func runList(reg *Registry, home string, args []string) error {
-	for _, it := range reg.Items() {
-		var size int64
-		have := 0
-		for _, lf := range it.Files {
-			if st, err := os.Stat(lf.Path); err == nil {
-				have++
-				size += st.Size()
-			}
-		}
-		state := "not downloaded"
-		switch {
-		case have == len(it.Files):
-			state = "downloaded"
-		case have > 0:
-			state = fmt.Sprintf("partial (%d/%d files)", have, len(it.Files))
-		}
-		fmt.Printf("%-12s %-16s %6.1f GB  %s\n", it.Key, state, gb(size), it.Name)
+// runStatusBoth is `lai status`: this machine, then the PC when host.toml has a server (--local: this machine only).
+// A PC that does not answer is a line, not an error.
+func runStatusBoth(reg *Registry, home string, args []string) error {
+	host, err := LoadHost(home)
+	if err != nil {
+		return err
 	}
+	server, rest := pickServer(host, args)
+	if err := runStatus(reg, home, rest); err != nil {
+		return err
+	}
+	if server == "" {
+		return nil
+	}
+	fmt.Println()
+	var st Status
+	if err := call(&http.Client{Timeout: 10 * time.Second}, "GET", server+"/lai/status", nil, &st); err != nil {
+		fmt.Printf("pc:           offline (%s: %v)\n", server, err)
+		return nil
+	}
+	printStatus(os.Stdout, server, st)
 	return nil
 }
 
 func runStatus(reg *Registry, home string, args []string) error {
+	fmt.Println("this machine")
 	env := realEnv()
 	servers := []struct {
 		port int
@@ -88,7 +91,7 @@ func runStop(reg *Registry, home string, args []string) error {
 	stopped := 0
 	if st, ok := readState(home); ok {
 		if eng, err := engineByName(st.Engine); err == nil && st.Engine == "strata" {
-			fmt.Printf("stopping %s (lai chat %s)\n", st.Engine, st.Model)
+			fmt.Printf("stopping %s (lai serve %s)\n", st.Engine, st.Model)
 			if err := eng.Stop(); err != nil {
 				return fmt.Errorf("stop %s: %w", st.Engine, err)
 			}
