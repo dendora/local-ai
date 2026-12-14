@@ -28,6 +28,7 @@ func runSetup(reg *Registry, home string, args []string) error {
 	dry := fs.Bool("dry-run", false, "show what would be done, change nothing")
 	engineFlag := fs.String("engine", "", "chat engine to install: "+engineList()+" (default: host.toml)")
 	serverFlag := fs.Bool("server", false, "Windows: print the admin command that starts lai server at boot")
+	imageFlag := fs.Bool("image", false, "Windows: also install ComfyUI for lai server's pictures (uv, Python, torch; several GB)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -45,6 +46,12 @@ func runSetup(reg *Registry, home string, args []string) error {
 	steps, err := platformSteps(reg, home, engine)
 	if err != nil {
 		return err
+	}
+	if *imageFlag {
+		if runtime.GOOS != "windows" {
+			return fmt.Errorf("--image is for the Windows PC (the Mac's ComfyUI is set up by lai setup)")
+		}
+		steps = append(steps, imageSteps(home)...)
 	}
 	ocPath := filepath.Join(home, opencodeIn)
 	// The profile keeps the machine's default engine; installing another one with --engine does not change it.
@@ -74,6 +81,9 @@ func runSetup(reg *Registry, home string, args []string) error {
 		}
 	}
 	for _, it := range reg.Items() {
+		if im, ok := reg.Image[it.Key]; ok && im.serverImage() && runtime.GOOS == "darwin" {
+			continue // the PC's picture models are not the Mac's to pull
+		}
 		for _, lf := range it.Files {
 			if !exists(lf.Path) {
 				fmt.Printf("todo  model %s: lai pull %s\n", it.Key, it.Key)

@@ -15,7 +15,7 @@ import (
 )
 
 func realEnv() Env {
-	return Env{PortOwner: portOwner, FreeVRAMMB: freeVRAMMB}
+	return Env{PortOwner: portOwner, FreeVRAMMB: freeVRAMMB, UsedVRAMMB: usedVRAMMB}
 }
 
 // listener returns the image name and pid listening on a TCP port (0 when free), via netstat and tasklist.
@@ -67,6 +67,14 @@ func macOnly(what string) error {
 
 func freeVRAMMB() (int, error) {
 	out, err := exec.Command("nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits").Output()
+	if err != nil {
+		return 0, err
+	}
+	return parseNvidiaSmi(string(out))
+}
+
+func usedVRAMMB() (int, error) {
+	out, err := exec.Command("nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits").Output()
 	if err != nil {
 		return 0, err
 	}

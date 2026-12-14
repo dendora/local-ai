@@ -21,6 +21,15 @@ const (
 	stStopping = "stopping"
 )
 
+// Kinds of work the one GPU slot holds: a chat engine, or ComfyUI making pictures.
+const (
+	kindChat  = "chat"
+	kindImage = "image"
+)
+
+// imageKey is the slot's key while ComfyUI runs (busy errors read "busy with image").
+const imageKey = "image"
+
 // proc is a running engine: Stop frees the GPU, Done closes when it exits on its own (nil: unknown).
 type proc interface {
 	Stop() error
@@ -35,6 +44,8 @@ type clock interface{ Now() time.Time }
 type realClock struct{}
 
 func (realClock) Now() time.Time { return time.Now() }
+
+var errNoImage = errors.New("pictures are not set up on this server: lai setup --image")
 
 var errNoModel = errors.New("no model loaded: lai load <model>")
 
@@ -53,13 +64,17 @@ type op struct {
 type Manager struct {
 	clk       clock
 	start     startFunc
-	awake     func() func() // keeps the machine awake while loaded; returns the release (nil: none)
-	probe     func() bool   // engine still healthy (nil: skip)
+	awake     func() func()        // keeps the machine awake while loaded; returns the release (nil: none)
+	probe     func() bool          // engine still healthy (nil: skip)
+	startImg  func() (proc, error) // starts ComfyUI (nil: pictures are not available)
+	probeImg  func() bool          // ComfyUI still healthy (nil: skip)
+	gpuFree   func() error         // waits until the GPU is free after one kind stopped for the other (nil: skip)
 	idle      time.Duration
 	defEngine string
 
 	mu       sync.Mutex
 	state    string
+	kind     string // kindChat or kindImage while something runs or loads
 	key      string
 	engine   string
 	since    time.Time
@@ -78,6 +93,7 @@ func newManager(clk clock, start startFunc, defEngine string, idle time.Duration
 // Status is the JSON of GET /lai/status.
 type Status struct {
 	State       string     `json:"state"`
+	Kind        string     `json:"kind,omitempty"` // chat or image: what holds the GPU
 	Model       string     `json:"model,omitempty"`
 	Engine      string     `json:"engine,omitempty"`
 	Since       *time.Time `json:"since,omitempty"`
@@ -92,7 +108,7 @@ type Status struct {
 func (m *Manager) Status() Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	s := Status{State: m.state, Model: m.key, Engine: m.engine, InFlight: m.inflight,
+	s := Status{State: m.state, Kind: m.kind, Model: m.key, Engine: m.engine, InFlight: m.inflight,
 		IdleMinutes: int(m.idle / time.Minute), Error: m.lastErr}
 	if m.state == stReady {
 		since, last := m.since, m.last
@@ -125,7 +141,7 @@ func (m *Manager) ensure(key, engine string, acquire bool) (func(), error) {
 			}
 			continue
 		}
-		same := m.state == stReady && (key == "" || (key == m.key && (engine == "" || engine == m.engine)))
+		same := m.state == stReady && m.kind == kindChat && (key == "" || (key == m.key && (engine == "" || engine == m.engine)))
 		switch {
 		case same:
 			return m.acquireLocked(acquire), nil
@@ -140,7 +156,33 @@ func (m *Manager) ensure(key, engine string, acquire bool) (func(), error) {
 		if engine == "" {
 			engine = m.defEngine
 		}
-		return m.transitionLocked(key, engine, acquire)
+		return m.transitionLocked(kindChat, key, engine, acquire)
+	}
+}
+
+// AcquireImage is an image job starting: ComfyUI is started when needed (an idle chat engine is stopped
+// first, the GPU must be free before it starts) and the job counts as in flight until the returned func is called.
+// A chat request in flight means busy.
+func (m *Manager) AcquireImage() (func(), error) {
+	for {
+		m.mu.Lock()
+		if o := m.op; o != nil {
+			m.mu.Unlock()
+			<-o.done
+			continue
+		}
+		switch {
+		case m.state == stReady && m.kind == kindImage:
+			return m.acquireLocked(true), nil
+		case m.state == stReady && m.inflight > 0:
+			model := m.key
+			m.mu.Unlock()
+			return nil, busyError{model}
+		case m.startImg == nil:
+			m.mu.Unlock()
+			return nil, errNoImage
+		}
+		return m.transitionLocked(kindImage, imageKey, "", true)
 	}
 }
 
@@ -172,27 +214,41 @@ func (m *Manager) stopCurLocked() error {
 		rel()
 	}
 	m.mu.Lock()
-	m.state, m.key, m.engine = stIdle, "", ""
+	m.state, m.kind, m.key, m.engine = stIdle, "", "", ""
 	return err
 }
 
-// transitionLocked loads key, first stopping what runs. Called with mu held and no op; returns with mu released.
-func (m *Manager) transitionLocked(key, engine string, acquire bool) (func(), error) {
+// transitionLocked starts kind (a chat model key, or ComfyUI), first stopping what runs. When that was
+// the other kind, it waits for the GPU to be free. Called with mu held and no op; returns with mu released.
+func (m *Manager) transitionLocked(kind, key, engine string, acquire bool) (func(), error) {
 	o := &op{done: make(chan struct{}), key: key}
 	m.op = o
+	var gpuErr error
 	if m.cur != nil {
+		other := m.kind != kind
 		if err := m.stopCurLocked(); err != nil {
 			m.lastErr = "stop: " + err.Error()
 		}
+		if other && m.gpuFree != nil {
+			m.mu.Unlock()
+			gpuErr = m.gpuFree()
+			m.mu.Lock()
+		}
 	}
-	m.state, m.key, m.engine = stLoading, key, engine
+	m.state, m.kind, m.key, m.engine = stLoading, kind, key, engine
 	m.mu.Unlock()
-	p, err := m.start(key, engine)
+	var p proc
+	err := gpuErr
+	if err == nil && kind == kindImage {
+		p, err = m.startImg()
+	} else if err == nil {
+		p, err = m.start(key, engine)
+	}
 	m.mu.Lock()
 	m.op, o.err = nil, err
 	defer close(o.done)
 	if err != nil {
-		m.state, m.key, m.engine, m.lastErr = stIdle, "", "", err.Error()
+		m.state, m.kind, m.key, m.engine, m.lastErr = stIdle, "", "", "", err.Error()
 		m.mu.Unlock()
 		return nil, err
 	}
@@ -219,7 +275,7 @@ func (m *Manager) watch(p proc) {
 }
 
 func (m *Manager) crashedLocked(why string) {
-	m.cur, m.state, m.key, m.engine, m.lastErr = nil, stIdle, "", "", why
+	m.cur, m.state, m.kind, m.key, m.engine, m.lastErr = nil, stIdle, "", "", "", why
 	if m.release != nil {
 		m.release()
 		m.release = nil
@@ -266,6 +322,9 @@ func (m *Manager) Tick() {
 		return
 	}
 	p := m.probe
+	if m.kind == kindImage {
+		p = m.probeImg
+	}
 	m.mu.Unlock()
 	if p != nil && !p() {
 		m.mu.Lock()
@@ -285,6 +344,9 @@ type Server struct {
 	Host  Host
 	Proxy *httputil.ReverseProxy
 	Extra func(*Status) // adds free VRAM and memory
+	// ComfyBase is the ComfyUI behind POST /lai/image (127.0.0.1 only); imgSem lets one image job through at a time.
+	ComfyBase string
+	imgSem    chan struct{}
 }
 
 func newServer(m *Manager, reg *Registry, host Host, engine *url.URL) *Server {
@@ -295,7 +357,7 @@ func newServer(m *Manager, reg *Registry, host Host, engine *url.URL) *Server {
 	p.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "engine: " + err.Error()})
 	}
-	return &Server{M: m, Reg: reg, Host: host, Proxy: p}
+	return &Server{M: m, Reg: reg, Host: host, Proxy: p, ComfyBase: comfyBase(), imgSem: make(chan struct{}, 1)}
 }
 
 func (s *Server) Handler() http.Handler {
@@ -303,6 +365,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /lai/load", s.handleLoad)
 	mux.HandleFunc("POST /lai/unload", s.handleUnload)
 	mux.HandleFunc("GET /lai/status", s.handleStatus)
+	mux.HandleFunc("POST /lai/image", s.handleImage)
 	mux.HandleFunc("/v1/", s.handleV1)
 	return mux
 }
@@ -390,7 +453,7 @@ func writeError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.As(err, &busy):
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
-	case errors.Is(err, errNoModel):
+	case errors.Is(err, errNoModel), errors.Is(err, errNoImage):
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 	default:
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})

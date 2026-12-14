@@ -63,8 +63,12 @@ type Drafter struct {
 }
 
 type Image struct {
-	Name     string `toml:"name"`
-	Home     string `toml:"home"`
+	Name string `toml:"name"`
+	Home string `toml:"home"`
+	// Models is a models directory for the PC's ComfyUI (files land in <models>/<dest>); Workflow names
+	// the graph lai server builds ("klein", "zimage"). Both empty: the Mac's ComfyUI in Home.
+	Models   string `toml:"models"`
+	Workflow string `toml:"workflow"`
 	Files    []File `toml:"files"`
 	Defaults struct {
 		W     int `toml:"w"`
@@ -130,6 +134,7 @@ func LoadRegistry(home string) (*Registry, error) {
 	}
 	for k, i := range r.Image {
 		i.Home = expand(i.Home, home)
+		i.Models = expand(i.Models, home)
 		r.Image[k] = i
 	}
 	return &r, nil
@@ -188,6 +193,20 @@ func (r Run) files() []string {
 	return out
 }
 
+// filePath is where a model file lives: <models>/<dest> for the PC's models, else <home>/models/<dest>.
+func (im Image) filePath(f File) string {
+	if im.Models != "" {
+		return filepath.Join(im.Models, f.LocalName())
+	}
+	return filepath.Join(im.Home, "models", f.LocalName())
+}
+
+// serverImage reports whether lai server makes this model's pictures (the PC models), not the Mac's ComfyUI.
+func (im Image) serverImage() bool { return im.Workflow != "" }
+
+// defaultImageModel is what lai img asks a server for without --model.
+const defaultImageModel = "klein"
+
 func (d Drafter) path() string { return filepath.Join(d.Dir, d.File.LocalName()) }
 
 // Items lists every model (chat first, then image), sorted by key within each kind.
@@ -212,7 +231,7 @@ func (r *Registry) Items() []Item {
 		im := r.Image[k]
 		it := Item{Key: k, Name: im.Name}
 		for _, f := range im.Files {
-			it.Files = append(it.Files, LocalFile{filepath.Join(im.Home, "models", f.LocalName()), f})
+			it.Files = append(it.Files, LocalFile{im.filePath(f), f})
 		}
 		items = append(items, it)
 	}

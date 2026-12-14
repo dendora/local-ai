@@ -37,7 +37,7 @@ func runStatus(reg *Registry, home string, args []string) error {
 	servers := []struct {
 		port int
 		what string
-	}{{portChat, "chat"}, {portEngine, "engine"}, {portComfy, "ComfyUI"}, {portWeb, "prompt page"}}
+	}{{portChat, "chat"}, {portEngine, "engine"}, {portImage, "image engine"}, {portComfy, "ComfyUI"}, {portWeb, "prompt page"}}
 	for _, s := range servers {
 		who := env.PortOwner(s.port)
 		if who == "" {
@@ -96,7 +96,7 @@ func runStop(reg *Registry, home string, args []string) error {
 			stopped++
 		}
 	}
-	for _, port := range []int{portChat, portEngine, portComfy, portWeb} {
+	for _, port := range []int{portChat, portEngine, portImage, portComfy, portWeb} {
 		cmd, pid := listener(port)
 		who := fmt.Sprintf("%s (pid %d)", cmd, pid)
 		if pid == 0 {

@@ -1,6 +1,21 @@
 # Plan: image generation on the PC, sharing the GPU with chat
 
-Status: approved; models measured 2026-12-14. Builds on PLAN-remote.md (`lai server` on the PC).
+Status: implemented on branch `feat/image-pc` (acceptance 1 by tests; 2-5 need the PC); models measured 2026-12-14.
+Builds on PLAN-remote.md (`lai server` on the PC).
+Deviations / decisions while implementing:
+- `lai setup --image` is a flag (the install is several GB), not part of plain `lai setup`; it detects a by-hand install
+  (venv python, `ComfyUI\main.py`, the GGUF node, torch + aiohttp + gguf in site-packages) and skips what is there.
+- The model paths file is `%LOCALAPPDATA%\lai\comfyui\extra_model_paths.yaml`, rewritten by the server before every
+  ComfyUI start; images are saved to `comfyui\output`, the PNG comes back through ComfyUI's `/view`.
+- Registry `Image` got `models` (a models dir instead of `home`) and `workflow` ("klein", "zimage"); `qwen-image` is unchanged.
+- "GPU free" is `nvidia-smi memory.used <= 500 MiB`, polled for 60 s after the chat engine stopped (only when the kind changes;
+  a chat to chat swap waits for nothing, as before). On timeout the image request fails with the used MiB.
+- Slot key while ComfyUI runs is `image`: status shows `kind: image`, a chat request gets 409 `busy with image`.
+- `/lai/image` validates w/h (multiples of 16, 64-2048), steps (1-100); the client always sends a seed; the response has `X-Lai-Seed`.
+- With `server` in host.toml, `lai img` now goes to the PC by default (that is the spec); `--local` is the old path.
+- `lai stop` and local `lai status` also know :15242.
+- The flux2 VAE comes from Comfy-Org/Flux-2-Klein-4B (sha 868fe7b3...); Comfy-Org/Flux-2-Dev has a different file of the same name.
+  If the PC's file differs, `lai pull klein` says so and touches nothing.
 
 ## Goal
 
@@ -74,3 +89,12 @@ Everything on the Mac (`lai image`, `lai img --local`, chat on 15240), the PC ch
 1. ~~Z-Image Turbo or FLUX 2 Klein 4B~~: both, `klein` default (measured above).
 2. Should the server reload the previous chat model right after an image job (warm, but takes the card again)?
    Default here: no, the next chat request loads it.
+
+## Acceptance on the PC (2026-12-14, lai.exe from feat/image-pc + 735fd95)
+
+| Check | Result |
+|---|---|
+| 2. `lai img "a red fox in snow"` from the Mac | PNG in ~/Pictures/lai; klein 44 s cold (ComfyUI start + load), 7.4 s/image warm (`lai bench klein`); zimage 28 s after klein |
+| 3. qwen4 loaded, then `lai img` | chat unloaded, image in 29 s; next `/v1` request reloaded qwen4 in 57 s |
+| 4. chat request during a zimage job | 409 `busy with image`; the job finished (49 s, incl. the queue) |
+| 5. tailnet ports | 15242, 15241, 8188 closed from the Mac; ComfyUI listens on 127.0.0.1:15242 only |
