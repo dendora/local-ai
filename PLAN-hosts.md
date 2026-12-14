@@ -1,6 +1,29 @@
 # Plan: lai as client + server everywhere (Docker style)
 
-Status: draft for review. Replaces the Mac/PC split of PLAN-remote.md and PLAN-ux.md.
+Status: implemented on branch `feat/hosts` (acceptance 6 and 7 by tests and grep; 1 to 5 need real machines). Replaces the
+Mac/PC split of PLAN-remote.md and PLAN-ux.md.
+
+Deviations while implementing:
+- `models.toml`: the `pc = "key"` field became `variants = { <engine> = "key" }` and `pc_only` became `needs_gpu = "cuda"`; the old
+  spellings still load (`pc` = a variant for every engine but llamacpp). Whether an image model runs on a server follows its
+  GPU: `home` models (qwen-image) on metal, `models` ones (klein, zimage) on cuda/cpu.
+- The prompt page posts JSON to `/lai/image` and shows the returned PNG; `/gen`, `/img/<file>` and the path-traversal guard went with
+  the old local ComfyUI client. ComfyUI on the Mac also gets `--disable-auto-launch`.
+- `lai img` without `--model` lets the server choose (klein when it makes it, else its first picture model); without a model the host
+  is the first one that has any picture model downloaded. `lai pull` without `-H` goes to the default host and pulls only the files
+  that server's engine needs (no MTP drafter for Strata). `lai bench` lost `--engine` (it was ignored with a server).
+- `lai models` also prints `not downloaded` (runnable there, files missing); with no host answering it prints only the offline lines.
+- `lai host add` on a fresh machine writes only the host you add (the implicit `local` is not kept); the first host added is the default.
+- A `server` key in host.toml is an error that names `lai host add`, not silently ignored. `gpu = "cpu"` is accepted; the Linux default
+  engine is llamacpp (CUDA when `nvidia-smi` exists).
+- `lai status` shows the hosts' own status (the old local port list and GPU limit are gone); a Mac server's GPU limit shows up as the
+  409 on load. Stale-port cleanup now runs on Mac and Linux too (it ends only llama-server, bel-server, python or lai processes).
+- `lai setup --server`: macOS writes the LaunchAgent and loads it with `launchctl`; Windows prints the admin command (`--listen tailscale`
+  and the tailnet firewall rule when Tailscale is installed, else a note); Linux writes the systemd user unit and enables it.
+  `--listen` is passed through. `lai setup --image` on Linux only reports what to install by hand. The OpenCode step runs where
+  OpenCode is in use and asks every host for its models; an offline host is skipped.
+- Old `local`/`pc` OpenCode providers are removed only when no host carries that name and they hold no models of the user's.
+
 
 ## Idea
 

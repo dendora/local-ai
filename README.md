@@ -1,94 +1,115 @@
 # local-ai
 
-`lai` is one CLI to run local chat (llama.cpp) and image (ComfyUI) models on an Apple Silicon Mac, one server at a time.
+`lai` runs local chat and image models on your own machines and talks to them from any other. Docker style: every machine that has the hardware runs `lai server` (the daemon); every other `lai` command is a client that only speaks HTTP to the servers in `~/.config/lai/hosts.toml`. A machine without a GPU is a client only. Chat runs on llama.cpp, Strata or Betelgeuse, pictures on ComfyUI, one model on the GPU at a time.
 
 ## Requirements
 
-- Apple Silicon Mac, 24 GB unified memory or more (flags and limits are tuned for 24 GB)
-- macOS 14 or later (tested on macOS 27)
-- Go 1.27+, Homebrew, git and [uv](https://github.com/astral-sh/uv)
-- Disk: about 39 GB (cyber), 29 GB (uncensored), 12 GB (qwen-image)
+- Client: any machine with the `lai` binary (Go 1.27+ to build it: `make install` puts it in `~/.local/bin`).
+- Server: a Mac with Apple Silicon and 24 GB or more (flags and limits are tuned for 24 GB), or a Windows or Linux machine with an NVIDIA card. Disk: about 39 GB (cyber), 29 GB (uncensored), 32 GB (qwen4), 12 GB (qwen-image), 25 GB (klein, zimage).
+- macOS server: Homebrew, git and [uv](https://github.com/astral-sh/uv). Windows server: nothing, `lai setup` installs per user, no admin. Linux server: you install the engine and ComfyUI yourself, `lai setup` tells you what is missing.
 
 ## Quick start
 
+On the machine that runs the models:
+
 ```sh
-make install                       # builds ~/.local/bin/lai
-lai setup --dry-run                # what this Mac still needs; drop the flag to do it
-lai models                         # every model: where it runs, downloaded here / on the PC, OpenCode id
-lai pull cyber                     # download + sha256 check (also: uncensored, qwen-image)
-lai chat cyber "hi"                # one answer (no question: a conversation, /reset, /exit); the PC when the model runs there, --local: this Mac
-lai serve cyber                    # llama-server API on 127.0.0.1:15240 for OpenCode local/... (--ctx N, --port N, -- extra args)
-lai image                          # ComfyUI on :8188 + prompt page http://127.0.0.1:8189
-lai img "a lighthouse at dusk" --seed 11 --no-open   # also --w --h --steps; with a server in host.toml the PC makes it (--local: this Mac)
-lai status | stop | bench cyber   # status shows this machine, then the PC
+lai setup --dry-run          # what this machine still needs; drop the flag to do it (idempotent)
+lai server                   # the daemon on 127.0.0.1:15240, in the foreground (lai setup --server: start it at boot/login)
+```
+
+On any machine (the same one, or another):
+
+```sh
+lai models                   # every model, one column per host: ready, downloaded, not downloaded, - (cannot run there), ? (offline)
+lai pull cyber               # the host downloads and verifies the files on its own disk; progress streams back
+lai chat cyber "hi"          # one answer; without a question a conversation (/reset, /exit)
+lai img "a lighthouse at dusk" --seed 11 --no-open     # PNG saved to ~/Pictures/lai (also --model --w --h --steps)
+lai status                   # every host: loaded model, idle timer, free memory
+lai bench cyber              # tok/s (or s/image for a picture model)
 ```
 
 `make test` runs vet and the unit tests (no models needed).
 
-## What it does
+## Hosts
 
-- `setup`: installs llama.cpp (brew), clones ComfyUI with a uv venv and the ComfyUI-GGUF node (plus a small patch for Qwen-Image 2.1), prints the one `sudo` command for a boot LaunchDaemon that raises the GPU memory limit (`iogpu.wired_limit_mb=19456`), and adds the chat models to OpenCode's config. Idempotent.
-- `pull`: resumable downloads from Hugging Face with sha256 verification.
-- `chat`: talk to a model in the terminal. It goes to the PC when `host.toml` has a server and the model runs there (`--pc` forces it), else to `127.0.0.1:15240`, starting `lai serve <model>` when none runs (`--local` forces this Mac). Reasoning is not printed unless the model gives nothing else. Server flags (`--ctx`, `--port`, `-- args`) belong to `serve`.
-- `serve` / `image`: start one server and refuse if another is running or the GPU limit is too low.
-- `img`: generate an image through the running ComfyUI; `bench`: tok/s or s/image.
+Without any config the one host is `local`, `http://127.0.0.1:15240`: the server on this machine. To use a server on another machine, give it a name:
 
-## Engines and Windows
-
-Chat runs on one of three engines behind the same API on `127.0.0.1:15240`: `llamacpp` (default on the Mac), `strata` and `betelgeuse` (NVIDIA/CUDA). Pick one per run with `lai serve qwen4 --engine betelgeuse` (also `lai bench`, `lai setup`), or per machine in `~/.config/lai/host.toml`:
-
-```toml
-engine = "strata"   # default engine; llamacpp on the Mac when the file is absent
-gpu = "cuda"        # or "metal"
+```sh
+lai host add gpu-box http://192.168.1.20:15240
+lai host ls                  # name, url, online, loaded model, default
+lai host use gpu-box         # the default host; also: lai host rm <name>
 ```
 
-Per-model engine settings live in `models.toml` under `[chat.X.engines.<engine>]`; an entry without `engines` means `llamacpp` with its old arguments. Only `qwen4` has settings for all three; `cyber` has `llamacpp` and `strata`; `uncensored` is `llamacpp` and names its PC build with `pc = "uncensored-gsq"` (see Models).
+`~/.config/lai/hosts.toml` (names are your own labels; nothing is added automatically, and `host add` on a fresh machine lists only what you add, so add `local` too if this machine also runs a server):
 
-On Windows (NVIDIA, build with `go build`), `lai setup` installs the chosen engine under `%LOCALAPPDATA%` without admin rights, `lai chat|serve|stop|status|models|pull|bench` work, and `lai image`, local `lai img` and the Mac's ComfyUI setup steps print "not supported on Windows yet" (the PC's pictures run through `lai server`, below). Details: [PLAN-engines.md](./PLAN-engines.md).
+```toml
+default = "gpu-box"
+[hosts.gpu-box]
+url = "http://192.168.1.20:15240"
+[hosts.local]
+url = "http://127.0.0.1:15240"
+```
 
-## Remote: `lai server` on the PC, the Mac as client
+Which host a command talks to: `-H <name|url>` on the command, else `LAI_HOST=<name|url>`. Otherwise, for a command about a model (`chat`, `img`, `load`, `bench`): the default host if it has the model (runs it and has it downloaded), else the first host in file order that has it, else an error naming the hosts that could pull it. `pull`, `unload` and `lai img` without `--model` go to the default host / the first host with a picture model; `status`, `models` and `host ls` ask every host. A host that does not answer is one line (`gpu-box: offline`).
 
-The Windows PC runs `lai server` from boot: it listens on the tailnet address only (`tailscale ip -4`, port 15240), holds no GPU memory until asked, runs the engine on 127.0.0.1:15241 and unloads after `idle_minutes` (default 20) without a request. No API key: the tailnet ACL is the gate.
+## Server
 
-- API: `GET /lai/models` (what the server can run: downloaded, loaded, engine), `POST /lai/load {"model","engine"}`, `POST /lai/unload`, `GET /lai/status`; everything under `/v1/` is proxied to the engine. A `/v1` request naming a model (registry key or OpenCode id) loads it first; another model while a request is in flight gets 409, an unknown one 404, none with nothing loaded 503.
-- PC: `lai setup --server` prints one PowerShell command to run once as admin (boot task + firewall rule for the tailnet range). `lai` never elevates itself.
-- Mac: put `server = "http://sdnspc:15240"` in `~/.config/lai/host.toml`; then `lai chat`, `lai load qwen4 [--engine E]`, `lai unload`, `lai status` and `lai bench qwen4` talk to the PC (`--local` runs them on the Mac). `lai setup` adds the OpenCode `pc` provider (`pc/qwen4`); `local` now points at `127.0.0.1:15240`.
+`lai server [--listen tailscale|addr]` is the same binary and API on every OS: it holds no GPU memory until asked, loads a model when a request names it, runs the engine on 127.0.0.1:15241 and unloads after `idle_minutes` (default 20) without a request. It keeps the machine awake while a model is loaded (caffeinate, SetThreadExecutionState, systemd-inhibit).
 
-Details and tests: [PLAN-remote.md](./PLAN-remote.md).
+- API: `GET /lai/models` (what this server can run: downloaded, loaded), `POST /lai/load {"model","engine"}`, `POST /lai/unload`, `GET /lai/status`, `POST /lai/pull {"model"}` (NDJSON progress), `POST /lai/image {"model","prompt","w","h","seed","steps"}` (PNG), `GET /` (a prompt page for pictures); everything under `/v1/` is the engine's OpenAI API. A `/v1` request naming a model (registry key or OpenCode id) loads it first; another model while a request is in flight gets 409, an unknown one 404, none with nothing loaded 503.
+- Listening: `127.0.0.1:15240` by default. `--listen tailscale` is this machine's tailnet IPv4, `--listen 0.0.0.0:15240` (or any address) exposes it on a LAN.
+- Autostart is opt-in: `lai setup --server [--listen ...]` writes a macOS LaunchAgent (`~/Library/LaunchAgents`) or a Linux systemd user unit, no sudo; on Windows it prints one PowerShell command to run once as admin (scheduled task, plus a firewall rule for the tailnet range when the server listens on it). `lai` never elevates itself.
+- The server's own settings are in `~/.config/lai/host.toml` (written by `lai setup`; the OS and GPU are detected):
 
-### Pictures on the PC
+```toml
+engine = "llamacpp"   # default chat engine: llamacpp (macOS, Linux), strata (Windows), betelgeuse
+gpu = "metal"         # metal, cuda or cpu
+idle_minutes = 20
+```
 
-The PC's 8 GB card is one slot for chat or pictures. `POST /lai/image {"model","prompt","w","h","seed","steps"}` returns a PNG: an idle chat engine is unloaded first (the server waits until the GPU is free), ComfyUI starts on 127.0.0.1:15242 (never on the tailnet) and stops after `idle_minutes`; the next `/v1` request stops an idle ComfyUI and loads chat again. A chat request in flight gives the image request 409, an image job in flight gives chat 409; image jobs run one at a time.
+### Security
 
-- PC: `lai setup --image` installs ComfyUI under `%LOCALAPPDATA%\lai` (uv, Python 3.12, torch cu128, ComfyUI-GGUF; no admin), then `lai pull klein` and `lai pull zimage` (models in `~/models/image`, the text encoder is shared).
-- Mac: with `server` in `host.toml`, `lai img "prompt" [--model klein|zimage] [--w --h --seed --steps --no-open]` saves the PNG to `~/Pictures/lai/<time>-<seed>.png` and opens it; `lai bench klein` reports s/image. `--local` keeps the Mac's own ComfyUI path (`lai image`, `qwen-image`).
+There is no API key. Anyone who can reach the port can load models, fill the disk with `pull` and use the GPU. Keep the default `127.0.0.1`, or expose the server only on a network you trust: a tailnet with an ACL, a private LAN behind a firewall. Never forward the port to the internet.
 
-Details and measurements: [PLAN-image-pc.md](./PLAN-image-pc.md).
+### What runs where
+
+The server decides from its engine and GPU, not from a machine kind. `lai models` shows the result per host.
+
+- macOS (Metal): llama.cpp with the flags measured on a 24 GB Mac (`--load-mode mmap --lazy-mode on ...`). A load fails with HTTP 409 and the `sudo sysctl iogpu.wired_limit_mb=19456` line while the GPU memory limit is too low (`lai setup` prepares a boot LaunchDaemon for it). Pictures: `qwen-image` through ComfyUI in `~/ComfyUI` (own `.venv`, listening on 127.0.0.1:15242).
+- Windows or Linux with NVIDIA: the engine in host.toml (`strata` is the Windows default; `lai setup --engine E` installs one on Windows, per user). Pictures (`klein`, `zimage`) through ComfyUI under `%LOCALAPPDATA%\lai` (`lai setup --image`, no admin); on Linux `lai setup` reports what to install by hand.
+- One GPU slot: a chat engine or ComfyUI holds the card, never both. A chat request while ComfyUI is busy gets 409 `busy with image` and the other way round; an idle holder is stopped for the other. Image jobs run one at a time.
+
+Per-model engine settings live in `models.toml` under `[chat.X.engines.<engine>]` (an entry without `engines` means llama.cpp with its old arguments); `needs_gpu = "cuda"` limits a model to CUDA servers.
 
 ## Models
 
-Defined in [models.toml](./models.toml) (override with `~/.config/lai/models.toml`). One name per model: `lai models` shows where each runs and how to reach it (the PC columns come from the server's `GET /lai/models`; with the PC off it prints `pc: offline` and the rest):
+Defined in [models.toml](./models.toml) (override with `~/.config/lai/models.toml`). One name per model; the server resolves it to the build its engine can run: `variants = { strata = "uncensored-gsq" }` makes `uncensored` run the GSQ-RCO files on a Strata server and the IQ3_XXS file on llama.cpp, `uncensored-gsq` stays valid as a name. Example (a Mac server and a Windows server as two hosts):
 
 ```
-MODEL       KIND   RUNS ON  HERE            PC              OPENCODE
-cyber       chat   mac, pc  downloaded      downloaded      local/qwen4-cyber, pc/qwen4-cyber
-qwen4       chat   pc       -               ready (loaded)  pc/qwen4 (+images)
-uncensored  chat   mac, pc  downloaded      downloaded      local/qwen4-uncensored, pc/qwen4-uncensored
-klein       image  pc       -               downloaded      lai img (default on pc)
-qwen-image  image  mac      downloaded      -               lai img --local
-zimage      image  pc       -               downloaded      lai img --model zimage
+MODEL       KIND   GPU-BOX         MAC             OPENCODE
+cyber       chat   downloaded      downloaded      gpu-box/qwen4-cyber, mac/qwen4-cyber
+qwen4       chat   ready (loaded)  -               gpu-box/qwen4 (+images)
+uncensored  chat   downloaded      downloaded      gpu-box/qwen4-uncensored, mac/qwen4-uncensored
+klein       image  downloaded      -               lai img --model klein
+qwen-image  image  -               downloaded      lai img --model qwen-image
+zimage      image  downloaded      -               lai img --model zimage
 ```
 
-- `cyber`: Qwen4 35B A3B Cyber, IQ3_XXS GGUF, 64K context; Mac: llama.cpp with MTP drafter, PC: Strata
-- `uncensored`: Qwen4 35B A3B Uncensored; Mac: IQ3_XXS GGUF, 32K context, MTP drafter; on the PC the name runs the GSQ-RCO build `uncensored-gsq` (`pc = ` field in models.toml; `uncensored-gsq` and `pc/qwen4-uncensored-gsq` keep working)
-- `qwen4`: Qwen4 35B A3B UD-IQ4_XS, engines strata, llamacpp, betelgeuse (NVIDIA PC only, `pc_only`)
-- `qwen-image`: Qwen-Image 2.1 Uncensored Omni, Q4_K_M GGUF + 4-step Turbo LoRA (the Mac's ComfyUI)
-- `klein`, `zimage`: FLUX 2 Klein 4B (default) and Z-Image Turbo, pictures on the PC through lai server
+- `cyber`: Qwen4 35B A3B Cyber, IQ3_XXS GGUF, 64K context; llama.cpp with MTP drafter, or Strata
+- `uncensored`: Qwen4 35B A3B Uncensored; llama.cpp: IQ3_XXS GGUF, 32K context, MTP drafter; Strata: the GSQ-RCO build `uncensored-gsq`
+- `qwen4`: Qwen4 35B A3B UD-IQ4_XS for NVIDIA GPUs (strata, llamacpp, betelgeuse; `needs_gpu = "cuda"`)
+- `qwen-image`: Qwen-Image 2.1 Uncensored Omni, Q4_K_M GGUF + 4-step Turbo LoRA (macOS servers)
+- `klein`, `zimage`: FLUX 2 Klein 4B (default) and Z-Image Turbo (CUDA servers)
 
-`lai setup` and `lai models` count a model as "to pull" only when it runs on this machine and the files its engine there needs are missing (the PC needs no MTP drafter for cyber).
+No model weights are in this repo; `lai pull` downloads them from their Hugging Face pages (sha256 checked, resumable, `HF_TOKEN` is used when set), and each model's own license applies.
 
-No model weights are in this repo; `lai pull` downloads them from their Hugging Face pages, and each model's own license applies.
-Design notes: [PLAN.md](./PLAN.md).
+## OpenCode
+
+`lai setup` writes one provider per host in hosts.toml, named after the host (`gpu-box/qwen4-cyber`), with the host's address + `/v1`, `options.timeout` 600000 ms so a first request survives a model load, and the models that host can run (so the host must be online; an offline one is skipped). Models and providers you added stay; the `local` and `pc` providers older versions wrote are replaced by the host-named ones.
+
+## More
+
+Design notes and decisions: [PLAN.md](./PLAN.md), [PLAN-hosts.md](./PLAN-hosts.md) (this layout), [PLAN-engines.md](./PLAN-engines.md), [PLAN-image-pc.md](./PLAN-image-pc.md) (measurements for the picture models).
 
 ## License
 
