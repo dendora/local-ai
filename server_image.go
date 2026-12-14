@@ -19,7 +19,7 @@ import (
 
 // gpuFreeMaxMB is the most GPU memory that may still be in use when one kind has stopped and the other starts.
 const (
-	gpuFreeMaxMB   = 500
+	gpuFreeMaxMB   = 1024 // the Windows desktop with a game or browser open holds 500–600 MiB (measured on the 4060)
 	gpuFreeTimeout = 60 * time.Second
 	imageTimeout   = 10 * time.Minute // one job, a cold model load included
 )
