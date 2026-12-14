@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// ComfyUI on the PC for lai server (PLAN-image-pc.md). Portable code so the tests run on the Mac;
+// ComfyUI for lai server on Windows and Linux (PLAN-image-pc.md). Portable code so the tests run on the Mac;
 // only the setup steps' use is Windows-only.
 
 // Pinned downloads: GitHub archives of a tag or commit, sha256 measured once.
@@ -30,7 +30,7 @@ const (
 	pyVersion  = "3.12"
 )
 
-// pcPaths are the places of the PC's ComfyUI install, all under %LOCALAPPDATA%\lai (no admin).
+// pcPaths are the places of the lai-managed ComfyUI install, all under %LOCALAPPDATA%\lai (no admin).
 type pcPaths struct {
 	home, root           string
 	uv, pyDir            string // uv.exe and the Python builds uv downloads

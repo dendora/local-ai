@@ -58,22 +58,60 @@ type comfyProc struct {
 func (p *comfyProc) Done() <-chan struct{} { return p.done }
 func (p *comfyProc) Stop() error           { return killTree(p.cmd, p.done) }
 
-// startComfy starts ComfyUI on 127.0.0.1:portImage (the loopback only) and returns once it answers.
-func startComfy(home string) func() (proc, error) {
-	return func() (proc, error) {
-		pc := comfyPaths(home)
-		if !exists(pc.python) || !exists(filepath.Join(pc.comfy, "main.py")) {
-			return nil, fmt.Errorf("ComfyUI not set up at %s: run lai setup --image", pc.root)
+// comfyLaunch is how to start ComfyUI for this server: the program, its directory and arguments, and what to
+// do first (write the model paths file).
+type comfyLaunch struct {
+	python, dir string
+	args        []string
+	prepare     func() error
+	log         string // where its output goes
+}
+
+// comfyLaunchFor decides by the server's GPU: a Mac (metal) runs the ComfyUI in an image model's Home (~/ComfyUI,
+// its .venv), listening on 127.0.0.1:portImage; the others the lai-managed install with the models directory.
+func comfyLaunchFor(home string, reg *Registry, gpu string) (comfyLaunch, error) {
+	l := comfyLaunch{log: filepath.Join(home, ".cache", "lai", "server.log")}
+	if gpu == "metal" {
+		var comfyHome string
+		for _, k := range sortedKeys(reg.Image) {
+			if im := reg.Image[k]; im.imageRunnable(gpu) && im.Home != "" {
+				comfyHome = im.Home
+				break
+			}
 		}
-		if err := pc.writeModelPaths(); err != nil {
+		l.python, l.dir = filepath.Join(comfyHome, ".venv", "bin", "python"), comfyHome
+		if comfyHome == "" || !exists(l.python) || !exists(filepath.Join(comfyHome, "main.py")) {
+			return l, fmt.Errorf("ComfyUI not set up at %s: run lai setup", comfyHome)
+		}
+		l.args = []string{"main.py", "--listen", "127.0.0.1", "--port", fmt.Sprint(portImage), "--disable-auto-launch"}
+		return l, nil
+	}
+	pc := comfyPaths(home)
+	if !exists(pc.python) || !exists(filepath.Join(pc.comfy, "main.py")) {
+		return l, fmt.Errorf("ComfyUI not set up at %s: run lai setup --image", pc.root)
+	}
+	l.python, l.dir, l.prepare = pc.python, pc.comfy, pc.writeModelPaths
+	l.args = []string{"main.py", "--listen", "127.0.0.1", "--port", fmt.Sprint(portImage),
+		"--extra-model-paths-config", pc.yaml, "--output-directory", pc.output, "--disable-auto-launch"}
+	return l, nil
+}
+
+// startComfy starts ComfyUI on 127.0.0.1:portImage (the loopback only) and returns once it answers.
+func startComfy(home string, reg *Registry, gpu string) func() (proc, error) {
+	return func() (proc, error) {
+		l, err := comfyLaunchFor(home, reg, gpu)
+		if err != nil {
 			return nil, err
 		}
-		cmd := exec.Command(pc.python, "main.py", "--listen", "127.0.0.1", "--port", fmt.Sprint(portImage),
-			"--extra-model-paths-config", pc.yaml, "--output-directory", pc.output, "--disable-auto-launch")
-		cmd.Dir = pc.comfy
-		logf := filepath.Join(home, ".cache", "lai", "server.log")
-		os.MkdirAll(filepath.Dir(logf), 0o755)
-		if f, err := os.OpenFile(logf, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
+		if l.prepare != nil {
+			if err := l.prepare(); err != nil {
+				return nil, err
+			}
+		}
+		cmd := exec.Command(l.python, l.args...)
+		cmd.Dir = l.dir
+		os.MkdirAll(filepath.Dir(l.log), 0o755)
+		if f, err := os.OpenFile(l.log, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
 			defer f.Close()
 			cmd.Stdout, cmd.Stderr = f, f
 		}
@@ -207,14 +245,29 @@ type ImageRequest struct {
 	Steps  int    `json:"steps"`
 }
 
+// imageModels are the picture models this server can make, sorted.
 func (s *Server) imageModels() []string {
 	var out []string
 	for _, k := range sortedKeys(s.Reg.Image) {
-		if s.Reg.Image[k].serverImage() {
+		if s.Reg.Image[k].imageRunnable(s.Host.GPU) {
 			out = append(out, k)
 		}
 	}
 	return out
+}
+
+// defaultImage is the model a request without one gets: klein when this server makes it, else the first it can.
+func (s *Server) defaultImage() string {
+	ms := s.imageModels()
+	for _, k := range ms {
+		if k == defaultImageModel {
+			return k
+		}
+	}
+	if len(ms) > 0 {
+		return ms[0]
+	}
+	return defaultImageModel
 }
 
 func checkDim(name string, v int) error {
@@ -231,10 +284,10 @@ func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Model == "" {
-		req.Model = defaultImageModel
+		req.Model = s.defaultImage()
 	}
 	im, ok := s.Reg.Image[req.Model]
-	if !ok || !im.serverImage() {
+	if !ok || !im.imageRunnable(s.Host.GPU) {
 		writeJSON(w, 404, map[string]string{"error": fmt.Sprintf("unknown image model %q (%s)", req.Model, strings.Join(s.imageModels(), ", "))})
 		return
 	}

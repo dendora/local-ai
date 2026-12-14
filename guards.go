@@ -7,15 +7,18 @@ import (
 )
 
 const (
-	portChat   = 15240 // lai serve on the Mac, lai server on the PC
-	portEngine = 15241 // the engine behind lai server
+	portChat   = 15240 // lai server (the API clients and OpenCode use)
+	portEngine = 15241 // the engine behind lai server (loopback only)
 	portImage  = 15242 // ComfyUI behind lai server (loopback only)
-	portComfy  = 8188
-	portWeb    = 8189
 
 	minWiredMB = 19000
 	wiredLine  = "sudo sysctl iogpu.wired_limit_mb=19456"
 )
+
+// refusal is a start that is not allowed right now (GPU limit too low, port taken): the API answers 409.
+type refusal struct{ msg string }
+
+func (e refusal) Error() string { return e.msg }
 
 // Env holds the system lookups the guards need; tests replace them.
 type Env struct {
@@ -49,7 +52,7 @@ func parseLsof(out string) (string, int) {
 	return cmd, pid
 }
 
-// checkChat mirrors qwen4-serve: GPU limit, own port free, ComfyUI not running.
+// checkChat is what must hold before an engine starts: the GPU wired limit is high enough (Mac) and the port is free.
 func (e Env) checkChat(port int) error {
 	if e.WiredMB != nil {
 		mb, err := e.WiredMB()
@@ -57,27 +60,44 @@ func (e Env) checkChat(port int) error {
 			return fmt.Errorf("cannot read iogpu.wired_limit_mb: %w", err)
 		}
 		if mb < minWiredMB {
-			return fmt.Errorf("GPU memory limit too low (%d MB); run: %s", mb, wiredLine)
+			return refusal{fmt.Sprintf("GPU memory limit too low (%d MB); run: %s", mb, wiredLine)}
 		}
 	}
 	if who := e.PortOwner(port); who != "" {
-		return fmt.Errorf("port %d busy (%s): another model server is running, stop it first (lai stop)", port, who)
-	}
-	if who := e.PortOwner(portComfy); who != "" {
-		return fmt.Errorf("ComfyUI is running on :%d (%s); stop it first (memory)", portComfy, who)
+		return refusal{fmt.Sprintf("port %d busy (%s): another process holds the engine's port", port, who)}
 	}
 	return nil
 }
 
-// checkImage mirrors comfyui-serve: no chat model on :15240, own port free.
-func (e Env) checkImage() error {
-	if who := e.PortOwner(portChat); who != "" {
-		return fmt.Errorf("a chat model is running on :%d (%s); stop it first (lai stop)", portChat, who)
+// ours: a process name lai starts on its engine and ComfyUI ports (a Windows image name or lsof's name, which
+// may be cut short, so prefixes).
+func ours(name string) bool {
+	c := strings.TrimSuffix(strings.ToLower(name), ".exe")
+	return strings.HasPrefix(c, "llama-ser") || strings.HasPrefix(c, "bel-serve") || strings.HasPrefix(c, "python") || c == "lai"
+}
+
+// parseSS reads `ss -H -ltnp` output and returns the first listener as (name, pid); the process column looks
+// like users:(("llama-server",pid=1234,fd=3)).
+func parseSS(out string) (string, int) {
+	for _, l := range strings.Split(out, "\n") {
+		i := strings.Index(l, `users:(("`)
+		if i < 0 {
+			continue
+		}
+		rest := l[i+len(`users:(("`):]
+		name, after, ok := strings.Cut(rest, `"`)
+		if !ok {
+			continue
+		}
+		if _, p, ok := strings.Cut(after, "pid="); ok {
+			if end := strings.IndexAny(p, ",)"); end > 0 {
+				if pid, err := strconv.Atoi(p[:end]); err == nil {
+					return name, pid
+				}
+			}
+		}
 	}
-	if who := e.PortOwner(portComfy); who != "" {
-		return fmt.Errorf("port %d busy (%s): ComfyUI already running?", portComfy, who)
-	}
-	return nil
+	return "", 0
 }
 
 // parseNetstat reads `netstat -ano -p TCP` output and returns the pid listening on port (0 if none).

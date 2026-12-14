@@ -23,7 +23,7 @@ type Engine interface {
 	Name() string
 	Available() error                       // binary found
 	Args(r Run, o Opts) []string            // the argv after the binary
-	Start(r Run, o Opts) (*exec.Cmd, error) // unstarted command, ready for runForeground
+	Start(r Run, o Opts) (*exec.Cmd, error) // unstarted command, ready to run
 	Stop() error                            // engines that outlive their process; others stop by port owner
 }
 
@@ -216,15 +216,6 @@ func writeState(home string, s chatState) error {
 	}
 	b, _ := json.Marshal(s)
 	return os.WriteFile(statePath(home), b, 0o644)
-}
-
-func readState(home string) (chatState, bool) {
-	var s chatState
-	b, err := os.ReadFile(statePath(home))
-	if err != nil || json.Unmarshal(b, &s) != nil {
-		return s, false
-	}
-	return s, true
 }
 
 func engineList() string { return strings.Join(engineNames, "|") }

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -70,9 +71,9 @@ func waitURL(what, url string, timeout, every time.Duration, done <-chan struct{
 }
 
 // startReal starts a registry model as a child of lai server, on 127.0.0.1:portEngine.
-func startReal(reg *Registry, host Host, home string) startFunc {
+func startReal(reg *Registry, host Host, home string, env Env) startFunc {
 	return func(key, engine string) (proc, error) {
-		run, err := reg.Run(key, engine)
+		run, err := reg.serverRun(key, engine, host.GPU)
 		if err != nil {
 			return nil, err
 		}
@@ -81,7 +82,7 @@ func startReal(reg *Registry, host Host, home string) startFunc {
 				return nil, fmt.Errorf("missing %s: run lai pull %s", p, key)
 			}
 		}
-		if err := realEnv().checkChat(portEngine); err != nil {
+		if err := env.checkChat(portEngine); err != nil {
 			return nil, err
 		}
 		eng, err := engineByName(engine)
@@ -138,10 +139,23 @@ func parseTailscaleIP(out string) (string, error) {
 	return "", errors.New("no tailscale IPv4 address")
 }
 
+// tailscaleBin is the tailscale CLI: on PATH, else where each OS's installer puts it.
+func tailscaleBin() (string, error) {
+	if p, err := exec.LookPath("tailscale"); err == nil {
+		return p, nil
+	}
+	for _, p := range []string{`C:\Program Files\Tailscale\tailscale.exe`, "/Applications/Tailscale.app/Contents/MacOS/Tailscale"} {
+		if exists(p) {
+			return p, nil
+		}
+	}
+	return "", errors.New("tailscale not found")
+}
+
 func tailscaleIP() (string, error) {
-	bin := "tailscale"
-	if _, err := exec.LookPath(bin); err != nil {
-		bin = `C:\Program Files\Tailscale\tailscale.exe`
+	bin, err := tailscaleBin()
+	if err != nil {
+		return "", err
 	}
 	out, err := exec.Command(bin, "ip", "-4").Output()
 	if err != nil {
@@ -150,10 +164,37 @@ func tailscaleIP() (string, error) {
 	return parseTailscaleIP(string(out))
 }
 
-// runServer is `lai server`: the thin server on the tailnet address.
+// listenAddr turns --listen into an address: "" is this machine only (127.0.0.1), "tailscale" the tailnet IPv4,
+// anything else an address as given (a bare host or IP gets the default port).
+func listenAddr(v string, tailnet func() (string, error)) (string, error) {
+	port := fmt.Sprint(portChat)
+	switch v {
+	case "":
+		return net.JoinHostPort("127.0.0.1", port), nil
+	case "tailscale":
+		ip, err := tailnet()
+		if err != nil {
+			return "", fmt.Errorf("--listen tailscale needs the tailnet address: %w", err)
+		}
+		return net.JoinHostPort(ip, port), nil
+	}
+	if _, p, err := net.SplitHostPort(v); err == nil {
+		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 {
+			return "", fmt.Errorf("--listen %q: bad port", v)
+		}
+		return v, nil
+	}
+	if bare := strings.Trim(v, "[]"); bare != "" && (net.ParseIP(bare) != nil || !strings.Contains(bare, ":")) {
+		return net.JoinHostPort(bare, port), nil
+	}
+	return "", fmt.Errorf("--listen %q: use tailscale, an address like 0.0.0.0:%s, or a host name", v, port)
+}
+
+// runServer is `lai server`: the daemon. It listens on 127.0.0.1 unless --listen says otherwise. There is no API
+// key: exposing the port (a tailnet, a trusted LAN) is the owner's decision.
 func runServer(reg *Registry, home string, args []string) error {
 	fs := flag.NewFlagSet("server", flag.ContinueOnError)
-	listen := fs.String("listen", "", "address to listen on (default: tailscale IPv4 :"+fmt.Sprint(portChat)+")")
+	listen := fs.String("listen", "", "address to listen on: tailscale (this machine's tailnet IPv4), an address like 0.0.0.0:"+fmt.Sprint(portChat)+" (default: 127.0.0.1:"+fmt.Sprint(portChat)+")")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -161,19 +202,15 @@ func runServer(reg *Registry, home string, args []string) error {
 	if err != nil {
 		return err
 	}
-	addr := *listen
-	if addr == "" {
-		ip, err := tailscaleIP()
-		if err != nil {
-			return fmt.Errorf("refusing to start without the tailnet address: %w", err)
-		}
-		addr = net.JoinHostPort(ip, fmt.Sprint(portChat))
+	addr, err := listenAddr(*listen, tailscaleIP)
+	if err != nil {
+		return err
 	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
 	}
-	// A server stopped hard (schtasks /end on an update) leaves its engine and ComfyUI running and holding
+	// A server stopped hard (schtasks /end on an update, kill -9) leaves its engine and ComfyUI running and holding
 	// the GPU; this one starts from a free card.
 	for _, port := range []int{portEngine, portImage} {
 		if what := freeStalePort(port); what != "" {
@@ -181,12 +218,12 @@ func runServer(reg *Registry, home string, args []string) error {
 		}
 	}
 	target, _ := url.Parse(engineBase())
-	m := newManager(realClock{}, startReal(reg, host, home), host.Engine, time.Duration(host.IdleMinutes)*time.Minute)
+	env := realEnv()
+	m := newManager(realClock{}, startReal(reg, host, home, env), host.Engine, time.Duration(host.IdleMinutes)*time.Minute)
 	m.awake = keepAwake
 	m.probe = probeURL(engineBase() + "/health")
-	env := realEnv()
-	if _, ok := reg.Image[defaultImageModel]; ok {
-		m.startImg = startComfy(home)
+	if s := (&Server{Reg: reg, Host: host}); len(s.imageModels()) > 0 {
+		m.startImg = startComfy(home, reg, host.GPU)
 		m.probeImg = probeURL(comfyBase() + "/system_stats")
 	}
 	if env.UsedVRAMMB != nil {
@@ -221,7 +258,7 @@ func runServer(reg *Registry, home string, args []string) error {
 		m.Unload()
 		srv.Close()
 	}()
-	fmt.Printf("lai server on http://%s (idle unload after %d min)\n", ln.Addr(), host.IdleMinutes)
+	fmt.Printf("lai server on http://%s: %s, %s (idle unload after %d min)\n", ln.Addr(), host.Engine, host.GPU, host.IdleMinutes)
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}

@@ -4,9 +4,7 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"os/exec"
-	"os/signal"
 	"runtime"
 	"strconv"
 	"syscall"
@@ -53,45 +51,6 @@ func killPID(pid int) error {
 	return exec.Command("taskkill", "/PID", strconv.Itoa(pid), "/T", "/F").Run()
 }
 
-// runForeground runs the engine as a child; Ctrl-C stops it, and lai exits with it.
-func runForeground(cmd *exec.Cmd) error {
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, os.Interrupt)
-	go func() {
-		<-sig
-		killPID(cmd.Process.Pid)
-	}()
-	if err := cmd.Wait(); err != nil {
-		if _, ok := err.(*exec.ExitError); !ok {
-			return err
-		}
-	}
-	return nil
-}
-
-func macOnly(what string) error {
-	return fmt.Errorf("%s: not supported on Windows yet (ComfyUI is Mac-only for now)", what)
-}
-
-func freeVRAMMB() (int, error) {
-	out, err := exec.Command("nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits").Output()
-	if err != nil {
-		return 0, err
-	}
-	return parseNvidiaSmi(string(out))
-}
-
-func usedVRAMMB() (int, error) {
-	out, err := exec.Command("nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits").Output()
-	if err != nil {
-		return 0, err
-	}
-	return parseNvidiaSmi(string(out))
-}
-
 type memoryStatusEx struct {
 	Length               uint32
 	MemoryLoad           uint32
@@ -119,15 +78,6 @@ func freeMemory() string {
 		return "unknown"
 	}
 	return fmt.Sprintf("%.1f GB of %.1f GB", gb(int64(m.AvailPhys)), gb(int64(m.TotalPhys)))
-}
-
-// swapUsed reports the page file in use (total minus available page file).
-func swapUsed() string {
-	m, err := memoryStatus()
-	if err != nil {
-		return "unknown"
-	}
-	return fmt.Sprintf("%.1f GB page file in use", gb(int64(m.TotalPageFile-m.AvailPageFile)))
 }
 
 // killTree ends the engine and its children.
