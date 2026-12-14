@@ -21,6 +21,7 @@ manage
   lai load <model> [--engine E] [-H host] | lai unload [-H host]   warm up / free the GPU
   lai bench <model> [-H host]                        tok/s or s/image
   lai host ls | add <name> <url> | rm <name> | use <name>          the servers this machine talks to (hosts.toml)
+  lai version [-H host]                              this client's version and each server's (also: --version, -v)
 server (the machine that runs the models)
   lai server [--listen tailscale|addr]               the daemon on 127.0.0.1:15240 (or the tailnet / an address); no API key
   lai setup [--dry-run] [--server] [--image] [--listen addr]       install what a server needs; --server: start it at boot/login
@@ -36,23 +37,27 @@ type command struct {
 }
 
 var commands = map[string]command{
-	"chat":   {runChat},
-	"img":    {runImg},
-	"models": {runModels},
-	"status": {runStatus},
-	"pull":   {runPull},
-	"load":   {runLoad},
-	"unload": {runUnload},
-	"bench":  {runBench},
-	"host":   {runHost},
-	"server": {runServer},
-	"setup":  {runSetup},
+	"chat":    {runChat},
+	"img":     {runImg},
+	"models":  {runModels},
+	"status":  {runStatus},
+	"pull":    {runPull},
+	"load":    {runLoad},
+	"unload":  {runUnload},
+	"bench":   {runBench},
+	"host":    {runHost},
+	"server":  {runServer},
+	"setup":   {runSetup},
+	"version": {runVersion},
 }
 
 func main() {
 	if len(os.Args) < 2 || os.Args[1] == "-h" || os.Args[1] == "--help" || os.Args[1] == "help" {
 		fmt.Print(usage)
 		return
+	}
+	if os.Args[1] == "--version" || os.Args[1] == "-v" {
+		os.Args[1] = "version"
 	}
 	cmd, ok := commands[os.Args[1]]
 	if !ok {

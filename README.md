@@ -37,6 +37,7 @@ Without any config the one host is `local`, `http://127.0.0.1:15240`: the server
 ```sh
 lai host add gpu-box http://192.168.1.20:15240
 lai host ls                  # name, url, online, loaded model, default
+lai version                  # this client and every server (commit and date; -H for one host)
 lai host use gpu-box         # the default host; also: lai host rm <name>
 ```
 

@@ -103,6 +103,7 @@ type Status struct {
 	Error       string     `json:"error,omitempty"`
 	FreeVRAMMB  *int       `json:"free_vram_mb,omitempty"`
 	FreeMemory  string     `json:"free_memory,omitempty"`
+	Version     string     `json:"version,omitempty"` // the server's lai version
 }
 
 func (m *Manager) Status() Status {
@@ -392,6 +393,7 @@ func resolveModel(reg *Registry, name, engine string) (string, bool) {
 
 func (s *Server) status() Status {
 	st := s.M.Status()
+	st.Version = laiVersion()
 	if s.Extra != nil {
 		s.Extra(&st)
 	}
