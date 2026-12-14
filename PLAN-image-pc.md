@@ -1,6 +1,21 @@
 # Plan: image generation on the PC, sharing the GPU with chat
 
-Status: approved; models measured 2026-12-14. Builds on PLAN-remote.md (`lai server` on the PC).
+Status: implemented on branch `feat/image-pc` (acceptance 1 by tests; 2-5 need the PC); models measured 2026-12-14.
+Builds on PLAN-remote.md (`lai server` on the PC).
+Deviations / decisions while implementing:
+- `lai setup --image` is a flag (the install is several GB), not part of plain `lai setup`; it detects a by-hand install
+  (venv python, `ComfyUI\main.py`, the GGUF node, torch + aiohttp + gguf in site-packages) and skips what is there.
+- The model paths file is `%LOCALAPPDATA%\lai\comfyui\extra_model_paths.yaml`, rewritten by the server before every
+  ComfyUI start; images are saved to `comfyui\output`, the PNG comes back through ComfyUI's `/view`.
+- Registry `Image` got `models` (a models dir instead of `home`) and `workflow` ("klein", "zimage"); `qwen-image` is unchanged.
+- "GPU free" is `nvidia-smi memory.used <= 500 MiB`, polled for 60 s after the chat engine stopped (only when the kind changes;
+  a chat to chat swap waits for nothing, as before). On timeout the image request fails with the used MiB.
+- Slot key while ComfyUI runs is `image`: status shows `kind: image`, a chat request gets 409 `busy with image`.
+- `/lai/image` validates w/h (multiples of 16, 64-2048), steps (1-100); the client always sends a seed; the response has `X-Lai-Seed`.
+- With `server` in host.toml, `lai img` now goes to the PC by default (that is the spec); `--local` is the old path.
+- `lai stop` and local `lai status` also know :15242.
+- The flux2 VAE comes from Comfy-Org/Flux-2-Klein-4B (sha 868fe7b3...); Comfy-Org/Flux-2-Dev has a different file of the same name.
+  If the PC's file differs, `lai pull klein` says so and touches nothing.
 
 ## Goal
 

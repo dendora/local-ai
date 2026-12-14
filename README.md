@@ -17,7 +17,7 @@ lai setup --dry-run                # what this Mac still needs; drop the flag to
 lai pull cyber                     # download + sha256 check (also: uncensored, qwen-image)
 lai chat cyber                     # llama-server on 127.0.0.1:15240 (--ctx N, --port N, -- extra args)
 lai image                          # ComfyUI on :8188 + prompt page http://127.0.0.1:8189
-lai img "a lighthouse at dusk" --seed 11 --no-open   # also --w --h --steps
+lai img "a lighthouse at dusk" --seed 11 --no-open   # also --w --h --steps; with a server in host.toml the PC makes it (--local: this Mac)
 lai status | list | stop | bench cyber
 ```
 
@@ -41,7 +41,7 @@ gpu = "cuda"        # or "metal"
 
 Per-model engine settings live in `models.toml` under `[chat.X.engines.<engine>]`; an entry without `engines` means `llamacpp` with its old arguments. Only `qwen4` has settings for all three; `cyber` and `uncensored` are `llamacpp` only.
 
-On Windows (NVIDIA, build with `go build`), `lai setup` installs the chosen engine under `%LOCALAPPDATA%` without admin rights, `lai chat|stop|status|list|pull|bench` work, and `lai image`, `lai img` and the ComfyUI setup steps print "not supported on Windows yet". Details: [PLAN-engines.md](./PLAN-engines.md).
+On Windows (NVIDIA, build with `go build`), `lai setup` installs the chosen engine under `%LOCALAPPDATA%` without admin rights, `lai chat|stop|status|list|pull|bench` work, and `lai image`, local `lai img` and the Mac's ComfyUI setup steps print "not supported on Windows yet" (the PC's pictures run through `lai server`, below). Details: [PLAN-engines.md](./PLAN-engines.md).
 
 ## Remote: `lai server` on the PC, the Mac as client
 
@@ -53,6 +53,15 @@ The Windows PC runs `lai server` from boot: it listens on the tailnet address on
 
 Details and tests: [PLAN-remote.md](./PLAN-remote.md).
 
+### Pictures on the PC
+
+The PC's 8 GB card is one slot for chat or pictures. `POST /lai/image {"model","prompt","w","h","seed","steps"}` returns a PNG: an idle chat engine is unloaded first (the server waits until the GPU is free), ComfyUI starts on 127.0.0.1:15242 (never on the tailnet) and stops after `idle_minutes`; the next `/v1` request stops an idle ComfyUI and loads chat again. A chat request in flight gives the image request 409, an image job in flight gives chat 409; image jobs run one at a time.
+
+- PC: `lai setup --image` installs ComfyUI under `%LOCALAPPDATA%\lai` (uv, Python 3.12, torch cu128, ComfyUI-GGUF; no admin), then `lai pull klein` and `lai pull zimage` (models in `~/models/image`, the text encoder is shared).
+- Mac: with `server` in `host.toml`, `lai img "prompt" [--model klein|zimage] [--w --h --seed --steps --no-open]` saves the PNG to `~/Pictures/lai/<time>-<seed>.png` and opens it; `lai bench klein` reports s/image. `--local` keeps the Mac's own ComfyUI path (`lai image`, `qwen-image`).
+
+Details and measurements: [PLAN-image-pc.md](./PLAN-image-pc.md).
+
 ## Models
 
 Defined in [models.toml](./models.toml) (override with `~/.config/lai/models.toml`):
@@ -63,6 +72,8 @@ Defined in [models.toml](./models.toml) (override with `~/.config/lai/models.tom
 | `uncensored` | Qwen4 35B A3B Uncensored, IQ3_XXS GGUF, 32K context, MTP drafter |
 | `qwen4` | Qwen4 35B A3B UD-IQ4_XS, 4K context, engines: strata, llamacpp, betelgeuse (NVIDIA PC) |
 | `qwen-image` | Qwen-Image 2.1 Uncensored Omni, Q4_K_M GGUF + 4-step Turbo LoRA |
+| `klein` | FLUX 2 Klein 4B, Q8_0 GGUF, 4 steps: pictures on the PC through lai server (default) |
+| `zimage` | Z-Image Turbo, Q5_K_M GGUF, 8 steps: the PC's less filtered picture model |
 
 No model weights are in this repo; `lai pull` downloads them from their Hugging Face pages, and each model's own license applies.
 Design notes: [PLAN.md](./PLAN.md).

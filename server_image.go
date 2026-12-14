@@ -24,6 +24,9 @@ const (
 	imageTimeout   = 10 * time.Minute // one job, a cold model load included
 )
 
+// imagePollEvery is how often a running job's history is checked (shortened in tests).
+var imagePollEvery = 250 * time.Millisecond
+
 func comfyBase() string { return fmt.Sprintf("http://127.0.0.1:%d", portImage) }
 
 // waitGPUFree polls used (MiB of GPU memory in use) until it is at most maxMB, or the timeout passes.
@@ -281,7 +284,7 @@ func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
 	defer done()
 	ctx, cancel := context.WithTimeout(r.Context(), imageTimeout)
 	defer cancel()
-	png, err := comfyRun(ctx, s.ComfyBase, graph, 250*time.Millisecond)
+	png, err := comfyRun(ctx, s.ComfyBase, graph, imagePollEvery)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
