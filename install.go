@@ -101,7 +101,7 @@ func httpGetString(url string) (string, error) {
 // fetchVerified downloads url into dir (resumable) and checks sha256; returns the file path.
 func fetchVerified(url, sha, dir string) (string, error) {
 	p := filepath.Join(dir, filepath.Base(url))
-	return p, pullFile(LocalFile{Path: p, File: File{URL: url, SHA256: sha}})
+	return p, pullFile(LocalFile{Path: p, File: File{URL: url, SHA256: sha}}, nil)
 }
 
 // unzip extracts into dest, refusing paths that leave it.

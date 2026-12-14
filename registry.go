@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -39,6 +40,11 @@ type EngineCfg struct {
 	Drafter string   `toml:"drafter"` // key into [drafters], "" for none
 	Family  string   `toml:"family"`  // strata
 	Model   string   `toml:"model"`   // strata
+	// Names are the file names Strata expects for the chat files, in order (it identifies a model
+	// by name). lai hardlinks the files under these names in <dir>/.strata; empty: use the files as they are.
+	Names []string `toml:"names"`
+	// Vision turns on Strata's picture reader (on cards under 24 GB it runs on the CPU, no VRAM).
+	Vision bool `toml:"vision"`
 }
 
 // Run is a chat model resolved for one engine.
@@ -94,10 +100,18 @@ func LoadRegistry(home string) (*Registry, error) {
 	if err := toml.Unmarshal(data, &r); err != nil {
 		return nil, fmt.Errorf("models.toml: %w", err)
 	}
+	if err := r.checkPinned(); err != nil {
+		return nil, fmt.Errorf("models.toml: %w", err)
+	}
 	for k, c := range r.Chat {
 		c.Dir = expand(c.Dir, home)
 		if c.Engines == nil {
-			c.Engines = map[string]EngineCfg{"llamacpp": {Drafter: c.Drafter}}
+			c.Engines = map[string]EngineCfg{}
+		}
+		// The chat-level drafter is the Mac's llama.cpp setup: an entry that has one keeps llamacpp
+		// even when it lists only other engines (cyber, uncensored add strata for the PC).
+		if _, ok := c.Engines["llamacpp"]; !ok && (c.Drafter != "" || len(c.Engines) == 0) {
+			c.Engines["llamacpp"] = EngineCfg{Drafter: c.Drafter}
 		}
 		for name, cfg := range c.Engines {
 			if _, err := engineByName(name); err != nil {
@@ -223,4 +237,31 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+var hfResolve = regexp.MustCompile(`^https://huggingface\.co/[^/]+/[^/]+/resolve/([^/]+)/`)
+var hfCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// checkPinned refuses Hugging Face URLs that follow a branch: a pinned commit cannot change under us.
+func (r *Registry) checkPinned() error {
+	var urls []string
+	for _, c := range r.Chat {
+		for _, f := range c.Files {
+			urls = append(urls, f.URL)
+		}
+	}
+	for _, im := range r.Image {
+		for _, f := range im.Files {
+			urls = append(urls, f.URL)
+		}
+	}
+	for _, d := range r.Drafters {
+		urls = append(urls, d.File.URL)
+	}
+	for _, u := range urls {
+		if m := hfResolve.FindStringSubmatch(u); m != nil && !hfCommit.MatchString(m[1]) {
+			return fmt.Errorf("%s follows %q: pin a commit (40 hex) instead", u, m[1])
+		}
+	}
+	return nil
 }

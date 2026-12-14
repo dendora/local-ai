@@ -58,7 +58,7 @@ func TestQwen4EngineArgs(t *testing.T) {
 	moe := strings.Fields("-cmoe --moe-cache-mib 3584 --moe-cache-cpu-share 0.95")
 	cases := map[string][]string{
 		"llamacpp": append(append([]string{"-m", first, "-ngl", "99", "-fa", "on"}, moe...), tail...),
-		"strata":   strings.Fields("launch --model-path " + first + " --family qwen4-35b-a3b --model ud-iq4_xs --context 4096 --vision off --access local --port 15240 --yes --no-tui"),
+		"strata":   strings.Fields("launch --model-path " + first + " --family qwen4-35b-a3b --model ud-iq4_xs --context 4096 --vision on --access local --port 15240 --yes --no-tui"),
 		"betelgeuse": append(append(append([]string{"-m", first, "-md", dir + "Qwen4-35B-A3B-DFlash2-MXFP4.gguf"},
 			strings.Fields("--spec-type draft-dflash2 -ngld 99 -ctkd bf16 -ctvd bf16 --spec-draft-n-ubatch 64 --spec-draft-n-max 7 --spec-draft-n-min 1 --spec-draft-p-min 0 --spec-draft-adaptive --spec-verify batched -ngl 99 -fa on")...),
 			moe...), tail...),
@@ -109,5 +109,69 @@ func TestHostDefaultAndEngineOverride(t *testing.T) {
 	os.WriteFile(hostPath(home), []byte("gpu = \"cuda\"\n"), 0o644) // partial file: engine from defaults
 	if h, err := LoadHost(home); err != nil || h.GPU != "cuda" || h.Engine == "" {
 		t.Errorf("partial host.toml: %+v %v", h, err)
+	}
+}
+
+// Strata knows a model by its file names: lai hardlinks the files under those names in <dir>/.strata.
+func TestStrataNamesHardlinks(t *testing.T) {
+	dir := t.TempDir()
+	c := Chat{Dir: dir, Files: []File{{URL: "https://x/Cyber-1.gguf"}, {URL: "https://x/Cyber-2.gguf"}}}
+	for _, p := range c.paths() {
+		os.WriteFile(p, []byte(p), 0o644)
+	}
+	r := Run{Key: "cyber", Chat: c, Cfg: EngineCfg{Family: "f", Model: "m", Names: []string{"Base-1.gguf", "Base-2.gguf"}}}
+	if got := (strata{}).Args(r, Opts{Ctx: 4096, Port: 15241})[2]; got != filepath.Join(dir, ".strata", "Base-1.gguf") {
+		t.Errorf("--model-path %s", got)
+	}
+	for i := 0; i < 2; i++ { // second run keeps the links
+		if err := linkStrataNames(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, n := range r.Cfg.Names {
+		a, _ := os.Stat(c.paths()[i])
+		b, err := os.Stat(filepath.Join(dir, ".strata", n))
+		if err != nil || !os.SameFile(a, b) {
+			t.Errorf("%s is not a hardlink of %s: %v", n, c.paths()[i], err)
+		}
+	}
+	r.Cfg.Names = r.Cfg.Names[:1]
+	if err := linkStrataNames(r); err == nil {
+		t.Error("names/files count mismatch must fail")
+	}
+}
+
+// cyber keeps today's llama.cpp run on the Mac next to its new strata settings.
+func TestCyberKeepsLlamacppWithStrata(t *testing.T) {
+	r, err := LoadRegistry(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []string{"llamacpp", "strata"} {
+		if _, err := r.Run("cyber", e); err != nil {
+			t.Error(err)
+		}
+	}
+	if run, _ := r.Run("cyber", "llamacpp"); !run.HasDrafter {
+		t.Error("cyber on llamacpp lost its MTP drafter")
+	}
+}
+
+func TestStrataVisionSwitch(t *testing.T) {
+	r := Run{Chat: Chat{Dir: "/m", Files: []File{{URL: "https://x/a.gguf"}}}, Cfg: EngineCfg{Family: "f", Model: "m"}}
+	has := func(args []string, v string) bool {
+		for i := range args {
+			if args[i] == "--vision" && i+1 < len(args) && args[i+1] == v {
+				return true
+			}
+		}
+		return false
+	}
+	if a := (strata{}).Args(r, Opts{Ctx: 1, Port: 1}); !has(a, "off") {
+		t.Errorf("default must be --vision off: %v", a)
+	}
+	r.Cfg.Vision = true
+	if a := (strata{}).Args(r, Opts{Ctx: 1, Port: 1}); !has(a, "on") {
+		t.Errorf("vision = true must be --vision on: %v", a)
 	}
 }

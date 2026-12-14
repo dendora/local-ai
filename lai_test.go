@@ -235,7 +235,7 @@ func TestPullResumesVerifiesAndKeepsGoodFile(t *testing.T) {
 
 	os.MkdirAll(filepath.Dir(dest), 0o755)
 	os.WriteFile(dest+".part", data[:3000], 0o644) // interrupted earlier
-	if err := pullFile(lf); err != nil {
+	if err := pullFile(lf, nil); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(dest); !bytes.Equal(b, data) {
@@ -244,16 +244,52 @@ func TestPullResumesVerifiesAndKeepsGoodFile(t *testing.T) {
 	if exists(dest + ".part") {
 		t.Error(".part left behind")
 	}
-	if err := pullFile(lf); err != nil { // verified file stays
+	if err := pullFile(lf, nil); err != nil { // verified file stays
 		t.Fatal(err)
 	}
 	lf.File.SHA256 = strings.Repeat("0", 64)
-	if err := pullFile(lf); err == nil || !exists(dest) {
+	if err := pullFile(lf, nil); err == nil || !exists(dest) {
 		t.Errorf("existing file with wrong sum must error and stay: %v", err)
 	}
 	os.Remove(dest)
-	if err := pullFile(lf); err == nil || exists(dest) || exists(dest+".part") {
+	if err := pullFile(lf, nil); err == nil || exists(dest) || exists(dest+".part") {
 		t.Errorf("mismatch on download must delete the partial: %v", err)
+	}
+}
+
+// A file another model already has (same sha256) is hardlinked, not downloaded; a twin with other bytes is not used.
+func TestPullLinksVerifiedTwin(t *testing.T) {
+	data := []byte("shared shard")
+	sum := sha256.Sum256(data)
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Write(data)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	twin, bad := filepath.Join(dir, "a", "s.gguf"), filepath.Join(dir, "c", "s.gguf")
+	os.MkdirAll(filepath.Dir(twin), 0o755)
+	os.MkdirAll(filepath.Dir(bad), 0o755)
+	os.WriteFile(twin, data, 0o644)
+	os.WriteFile(bad, []byte("other bytes"), 0o644)
+	dest := filepath.Join(dir, "b", "s.gguf")
+	lf := LocalFile{dest, File{URL: srv.URL, SHA256: hex.EncodeToString(sum[:])}}
+	if err := pullFile(lf, []string{bad, twin}); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := os.Stat(twin)
+	b, err := os.Stat(dest)
+	if err != nil || !os.SameFile(a, b) || hits != 0 {
+		t.Errorf("want a hardlink of the twin and no download (hits %d, err %v)", hits, err)
+	}
+	// the registry finds twins by sha256 across models
+	reg := &Registry{Chat: map[string]Chat{
+		"x": {Dir: filepath.Join(dir, "a"), Files: []File{{URL: "u1", SHA256: lf.File.SHA256, Dest: "s.gguf"}}},
+		"y": {Dir: filepath.Join(dir, "b"), Files: []File{{URL: "u2", SHA256: lf.File.SHA256, Dest: "s.gguf"}}},
+	}}
+	if got := reg.twins(lf); len(got) != 1 || got[0] != twin {
+		t.Errorf("twins %v", got)
 	}
 }
 
@@ -313,7 +349,7 @@ func TestPullResumesAfterStall(t *testing.T) {
 	defer func() { stallTimeout = old }()
 	sum := sha256.Sum256(data)
 	dest := filepath.Join(t.TempDir(), "f.bin")
-	if err := pullFile(LocalFile{dest, File{URL: srv.URL, SHA256: hex.EncodeToString(sum[:])}}); err != nil {
+	if err := pullFile(LocalFile{dest, File{URL: srv.URL, SHA256: hex.EncodeToString(sum[:])}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(dest); !bytes.Equal(b, data) {
@@ -321,5 +357,19 @@ func TestPullResumesAfterStall(t *testing.T) {
 	}
 	if calls.Load() != 2 {
 		t.Errorf("want 2 requests (stall, resume), got %d", calls.Load())
+	}
+}
+
+func TestRegistryRefusesUnpinnedHuggingFaceURL(t *testing.T) {
+	r := &Registry{Chat: map[string]Chat{"x": {Files: []File{{URL: "https://huggingface.co/a/b/resolve/main/f.gguf"}}}}}
+	if err := r.checkPinned(); err == nil {
+		t.Error("main must be refused")
+	}
+	r.Chat["x"].Files[0] = File{URL: "https://huggingface.co/a/b/resolve/" + strings.Repeat("ab", 20) + "/f.gguf"}
+	if err := r.checkPinned(); err != nil {
+		t.Error(err)
+	}
+	if _, err := LoadRegistry(t.TempDir()); err != nil { // the shipped registry is pinned
+		t.Error(err)
 	}
 }

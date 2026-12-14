@@ -139,6 +139,9 @@ func mergeOpencode(reg *Registry, path, server string, write bool) ([]string, er
 		if _, ok := models[c.OpencodeID]; ok || c.OpencodeID == "" {
 			continue
 		}
+		if _, ok := c.Engines["llamacpp"]; !ok { // the Mac runs llama.cpp; a Strata-only model is the PC's
+			continue
+		}
 		models[c.OpencodeID] = openCodeModel(c, k)
 		added = append(added, c.OpencodeID)
 	}
@@ -171,6 +174,11 @@ func mergeOpencode(reg *Registry, path, server string, write bool) ([]string, er
 			if _, ok := pcModels[id]; !ok {
 				pcModels[id] = openCodeModel(c, k)
 				added = append(added, "pc/"+id)
+			}
+			if m, ok := pcModels[id].(map[string]any); ok && c.Engines["strata"].Vision && m["attachment"] == nil {
+				m["attachment"] = true // OpenCode then offers image input for this model
+				m["modalities"] = map[string]any{"input": []any{"text", "image"}, "output": []any{"text"}}
+				added = append(added, "pc/"+id+" images")
 			}
 		}
 	}

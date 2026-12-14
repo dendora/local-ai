@@ -1,31 +1,53 @@
-# Model registry. ~ expands to $HOME. Local file name = dest, else the last part of the url.
+# Model registry. ~ expands to $HOME. URLs pin a Hugging Face commit, so a file cannot change under us. Local file name = dest, else the last part of the url.
 # Chat files: the first one is the -m argument (llama.cpp finds the other shards itself).
 
 [chat.cyber]
 name = "Qwen4 35B A3B Cyber (GSQ-RCO IQ3_XXS)"
 dir = "~/models/qwen4-cyber"
 files = [
-  { url = "https://huggingface.co/sergiogmn/Qwen4-35B-A3B-Cyber-GGUF/resolve/main/Qwen4-35B-A3B-Cyber-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf", sha256 = "14b2beb9d235c645d9fdc98b791c075d1fedadd06a919f104b84dd7f1bbf111a" },
-  { url = "https://huggingface.co/sergiogmn/Qwen4-35B-A3B-Cyber-GGUF/resolve/main/Qwen4-35B-A3B-Cyber-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf", sha256 = "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e" },
+  { url = "https://huggingface.co/sergiogmn/Qwen4-35B-A3B-Cyber-GGUF/resolve/a9f200d7d361c32648c305201b919bf5f826dd95/Qwen4-35B-A3B-Cyber-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf", sha256 = "14b2beb9d235c645d9fdc98b791c075d1fedadd06a919f104b84dd7f1bbf111a" },
+  { url = "https://huggingface.co/sergiogmn/Qwen4-35B-A3B-Cyber-GGUF/resolve/a9f200d7d361c32648c305201b919bf5f826dd95/Qwen4-35B-A3B-Cyber-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf", sha256 = "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e" },
 ]
 ctx = 65536
 drafter = "mtp-q4"
 opencode_id = "qwen4-cyber"
 
+[chat.cyber.engines.strata]   # same GSQ-RCO layout as the base model; Strata knows it by its base name
+family = "qwen4-35b-a3b"
+model = "gsq-rco-iq3_xxs"
+names = ["Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf", "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf"]
+
 [chat.uncensored]
 name = "Qwen4 35B A3B Uncensored (IQ3_XXS)"
 dir = "~/models/qwen4-uncensored"
 files = [
-  { url = "https://huggingface.co/bartowski/OpenUncensored_Qwen4-35B-A3B-Uncensored-GGUF/resolve/main/OpenUncensored_Qwen4-35B-A3B-Uncensored-IQ3_XXS.gguf", sha256 = "d4c720e12d56ae21e759b415d5cc26eafebfa0daec8f5ec2a69d042194c7d094" },
+  { url = "https://huggingface.co/bartowski/OpenUncensored_Qwen4-35B-A3B-Uncensored-GGUF/resolve/e5f9144f581c49e996fcd679039991ca77d894e1/OpenUncensored_Qwen4-35B-A3B-Uncensored-IQ3_XXS.gguf", sha256 = "d4c720e12d56ae21e759b415d5cc26eafebfa0daec8f5ec2a69d042194c7d094" },
 ]
 ctx = 32768
 drafter = "mtp-q4"
 opencode_id = "qwen4-uncensored"
 
+# Uncensored for the PC: Abiray's OpenUncensored edit baked into ISTA-DASLab's GSQ-RCO layout, so Strata runs it.
+# Shard 2 (the n-gram table) is the same bytes as Cyber's: lai pull hardlinks it when Cyber is already there.
+[chat.uncensored-gsq]
+name = "Qwen4 35B A3B Uncensored (GSQ-RCO IQ3_XXS)"
+dir = "~/models/qwen4-uncensored-gsq"
+files = [
+  { url = "https://huggingface.co/Abiray/Qwen4-35B-A3B-GSQ-RCO-Uncensored-abliterated-GGUF/resolve/74568dcb040a8327cb8d7308a70f91c5754c1f07/Qwen4-35B-A3B-Uncensored-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf", sha256 = "1a9630e0f6c41d8ccb61286be5e0ee8ab376346d8db184bb03330dea90d55c74" }, # 16343220576 bytes
+  { url = "https://huggingface.co/Abiray/Qwen4-35B-A3B-GSQ-RCO-Uncensored-abliterated-GGUF/resolve/74568dcb040a8327cb8d7308a70f91c5754c1f07/ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf", dest = "Qwen4-35B-A3B-Uncensored-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf", sha256 = "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e" }, # 21760487616 bytes
+]
+ctx = 65536
+opencode_id = "qwen4-uncensored-gsq"
+
+[chat.uncensored-gsq.engines.strata]
+family = "qwen4-35b-a3b"
+model = "gsq-rco-iq3_xxs"
+names = ["Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf", "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00002-of-00002.gguf"]
+
 # The MTP draft head is untouched by both fine-tunes, so one drafter serves both.
 [drafters.mtp-q4]
 dir = "~/models/qwen4-uncensored"
-file = { url = "https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF/resolve/main/mtp-Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf", sha256 = "81a51bab19ea053589b42350408b6b0d8248fb49ee410c2f8d028791db90a780" }
+file = { url = "https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF/resolve/81a0b3d826fcfb27cdc3a04ee91df94218a451d7/mtp-Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf", sha256 = "81a51bab19ea053589b42350408b6b0d8248fb49ee410c2f8d028791db90a780" }
 args = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "2"]
 
 # Qwen4 on an NVIDIA PC (RTX 4060 8 GB measured, see PLAN-engines.md). Run settings per engine.
@@ -33,14 +55,17 @@ args = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "2"]
 name = "Qwen4 35B A3B (UD-IQ4_XS)"
 dir = "~/models/qwen4"
 files = [
-  { url = "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf", sha256 = "9ac1d6d207656af457571f7acd06896f0af1a71c40cd14ea1c99d2c1d2bd1832" }, # 20516282464 bytes
-  { url = "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf", sha256 = "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4" }, # 11520258240 bytes
+  { url = "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf", sha256 = "9ac1d6d207656af457571f7acd06896f0af1a71c40cd14ea1c99d2c1d2bd1832" }, # 20516282464 bytes
+  { url = "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf", sha256 = "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4" }, # 11520258240 bytes
+  # Strata's picture reader: it looks for this exact file (name, size, sha256) beside the model
+  { url = "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/mmproj-BF16.gguf", sha256 = "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e" }, # 902822144 bytes
 ]
 ctx = 65536   # Strata on the RTX 4060: 34K-token prompt 1906 tok/s prefill, 58 tok/s gen
 
 [chat.qwen4.engines.strata]
 family = "qwen4-35b-a3b"
 model = "ud-iq4_xs"
+vision = true   # CPU encoder on the 4060 (+1 GB RAM, no VRAM): a 256² picture answered in 5 s
 
 [chat.qwen4.engines.llamacpp]
 args = ["-ngl", "99", "-fa", "on", "-cmoe", "--moe-cache-mib", "3584", "--moe-cache-cpu-share", "0.95"]
@@ -51,16 +76,16 @@ args = ["-ngl", "99", "-fa", "on", "-cmoe", "--moe-cache-mib", "3584", "--moe-ca
 
 [drafters.dflash2-mxfp4]
 dir = "~/models/qwen4"
-file = { url = "https://huggingface.co/Betelgeuse-AI/sagittarius-a/resolve/main/Qwen4-35B-A3B-DFlash2-MXFP4.gguf", sha256 = "98f618f2a6a0483f091bf52c821af20cecca4f6077b85152c9fc5141f96dff68" } # 221253280 bytes
+file = { url = "https://huggingface.co/Betelgeuse-AI/sagittarius-a/resolve/94f939c574afbe8c33aee717997969d8315371c0/Qwen4-35B-A3B-DFlash2-MXFP4.gguf", sha256 = "98f618f2a6a0483f091bf52c821af20cecca4f6077b85152c9fc5141f96dff68" } # 221253280 bytes
 args = ["--spec-type", "draft-dflash2", "-ngld", "99", "-ctkd", "bf16", "-ctvd", "bf16", "--spec-draft-n-ubatch", "64", "--spec-draft-n-max", "7", "--spec-draft-n-min", "1", "--spec-draft-p-min", "0", "--spec-draft-adaptive", "--spec-verify", "batched"]
 
 [image.qwen-image]
 name = "Qwen-Image 2.1 Uncensored Omni (Q4_K_M, 4-step Turbo)"
 home = "~/ComfyUI"            # files go to <home>/models/<dest>, images to <home>/output
 files = [
-  { url = "https://huggingface.co/chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized/resolve/main/qwen-image-2.1-step90000-Q4_K_M.gguf", dest = "diffusion_models/qwen-image-2.1-uncensored-omni-Q4_K_M.gguf", sha256 = "05be65dea694885d0e81e783b172e68cf8d6a36a1143f778138df31f0cc81c3d" },
-  { url = "https://huggingface.co/chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized/resolve/main/chatrlabs-omni-turbo-4step-fp32.safetensors", dest = "loras/chatrlabs-omni-turbo-4step-fp32.safetensors", sha256 = "9d46f2cfcf01d6980017b72e2ea11ab6ca937cd9495cb9185665e352fba543fc" },
-  { url = "https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/main/text_encoders/qwen3vl_8b_w4a8.safetensors", dest = "text_encoders/qwen3vl_8b_w4a8.safetensors", sha256 = "7754425e55e7bea2bfde4dde59a4cc236cb44e5ee9c215ea66ef8d47012824eb" },
-  { url = "https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/main/vae/qwen_image_2.1_vae_bf16.safetensors", dest = "vae/qwen_image_2.1_vae_bf16.safetensors", sha256 = "bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9" },
+  { url = "https://huggingface.co/chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized/resolve/79d823a994650dd1d9ba3222f2950a4cc088570a/qwen-image-2.1-step90000-Q4_K_M.gguf", dest = "diffusion_models/qwen-image-2.1-uncensored-omni-Q4_K_M.gguf", sha256 = "05be65dea694885d0e81e783b172e68cf8d6a36a1143f778138df31f0cc81c3d" },
+  { url = "https://huggingface.co/chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized/resolve/79d823a994650dd1d9ba3222f2950a4cc088570a/chatrlabs-omni-turbo-4step-fp32.safetensors", dest = "loras/chatrlabs-omni-turbo-4step-fp32.safetensors", sha256 = "9d46f2cfcf01d6980017b72e2ea11ab6ca937cd9495cb9185665e352fba543fc" },
+  { url = "https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/aacf31a6d48e707f352ecba714cee0680da3479b/text_encoders/qwen3vl_8b_w4a8.safetensors", dest = "text_encoders/qwen3vl_8b_w4a8.safetensors", sha256 = "7754425e55e7bea2bfde4dde59a4cc236cb44e5ee9c215ea66ef8d47012824eb" },
+  { url = "https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/aacf31a6d48e707f352ecba714cee0680da3479b/vae/qwen_image_2.1_vae_bf16.safetensors", dest = "vae/qwen_image_2.1_vae_bf16.safetensors", sha256 = "bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9" },
 ]
 defaults = { w = 768, h = 768, steps = 4 }
