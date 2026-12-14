@@ -173,6 +173,13 @@ func runServer(reg *Registry, home string, args []string) error {
 	if err != nil {
 		return err
 	}
+	// A server stopped hard (schtasks /end on an update) leaves its engine and ComfyUI running and holding
+	// the GPU; this one starts from a free card.
+	for _, port := range []int{portEngine, portImage} {
+		if what := freeStalePort(port); what != "" {
+			fmt.Printf("lai server: ended %s left on :%d by an earlier run\n", what, port)
+		}
+	}
 	target, _ := url.Parse(engineBase())
 	m := newManager(realClock{}, startReal(reg, host, home), host.Engine, time.Duration(host.IdleMinutes)*time.Minute)
 	m.awake = keepAwake
