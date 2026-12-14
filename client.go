@@ -146,7 +146,9 @@ func remoteStatus(server string, reg *Registry, args []string) error {
 
 func printStatus(w io.Writer, server string, st Status) {
 	fmt.Fprintf(w, "server:       %s\nstate:        %s\n", server, st.State)
-	if st.Model != "" {
+	if st.Kind == kindImage {
+		fmt.Fprintf(w, "holds the GPU: image (ComfyUI)\n")
+	} else if st.Model != "" {
 		fmt.Fprintf(w, "model:        %s (%s)\n", st.Model, st.Engine)
 	}
 	if st.Since != nil {
@@ -179,7 +181,10 @@ func remoteBench(server string, reg *Registry, args []string) error {
 		return fmt.Errorf("usage: lai bench <model> [--local]")
 	}
 	if _, ok := reg.Chat[pos[0]]; !ok {
-		if _, isImage := reg.Image[pos[0]]; isImage {
+		if im, isImage := reg.Image[pos[0]]; isImage {
+			if im.serverImage() {
+				return benchImage(server, pos[0], im)
+			}
 			return fmt.Errorf("%s is an image model: it runs on this Mac, use lai bench %s --local", pos[0], pos[0])
 		}
 		_, err := reg.Run(pos[0], "")

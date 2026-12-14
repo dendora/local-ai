@@ -11,14 +11,15 @@ const usage = `lai: local chat and image models
 
   lai chat <model> [--ctx N] [--port N] [-- llama-server args]   serve a chat model on :15240
   lai image [-- ComfyUI args]                                    ComfyUI on :8188 + prompt page on :8189
-  lai img "prompt" [--w N --h N --steps N --seed N --no-open]    generate an image (needs lai image)
+  lai img "prompt" [--model klein|zimage --w N --h N --steps N --seed N --no-open] [--local]
+                                                                 picture: on the lai server (host.toml), or --local with lai image running
   lai stop                                                       stop what lai started
   lai status [--local]                                           servers, GPU limit, memory (or the lai server's state)
   lai load <model> [--engine E] | unload                         load/unload a model on the lai server (host.toml: server)
   lai server [--listen addr]                                     serve chat on the tailnet :15240 (the PC)
   lai list                                                       models, downloaded or not
   lai pull <model>                                               download and verify sha256
-  lai setup [--dry-run] [--server]                                 set up this machine, idempotent (--server: Windows autostart)
+  lai setup [--dry-run] [--server] [--image]                     set up this machine, idempotent (--server: Windows autostart, --image: Windows ComfyUI)
   lai bench <model> [--local]                                    tok/s or s/image
 `
 
@@ -29,7 +30,7 @@ type command struct {
 var commands = map[string]command{
 	"chat":   {runChat},
 	"image":  {runImage},
-	"img":    {runImg},
+	"img":    {routed(runImg, remoteImg)},
 	"stop":   {runStop},
 	"status": {routed(runStatus, remoteStatus)},
 	"load":   {remoteOnly("load", remoteLoad)},

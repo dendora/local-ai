@@ -21,11 +21,13 @@ func runBench(reg *Registry, home string, args []string) error {
 	if len(args) != 1 {
 		return fmt.Errorf("usage: lai bench <model> [--engine E]   (the server must already run: lai chat / lai image)")
 	}
-	if _, ok := reg.Image[args[0]]; ok {
+	if im, ok := reg.Image[args[0]]; ok {
+		if im.serverImage() {
+			return fmt.Errorf("%s is made by a lai server: set server in %s (lai bench %s on the Mac), no local run", args[0], hostPath(home), args[0])
+		}
 		if err := macOnly("lai bench " + args[0]); err != nil {
 			return err
 		}
-		im := reg.Image[args[0]]
 		_, secs, _, err := generate(imageOutputDir(im), "a lighthouse at dusk", im.Defaults.W, im.Defaults.H, im.Defaults.Steps, 11)
 		if err != nil {
 			return err
