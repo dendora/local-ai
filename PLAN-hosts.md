@@ -5,37 +5,44 @@ Status: draft for review. Replaces the Mac/PC split of PLAN-remote.md and PLAN-u
 ## Idea
 
 Every machine that runs models runs `lai server` (the daemon). Every other `lai` command is a client and only
-talks to servers over HTTP. The Mac is a host like the PC: to run models on it, its server runs (launchd);
+talks to servers over HTTP, like `docker` and `dockerd`. Nothing in the code knows about a particular setup
+(no "mac"/"pc", no fixed host names, paths, tailnet or users): anyone can install it on any machine. A machine
+runs models only if its owner starts `lai server` there (by hand, or `lai setup --server` for autostart);
 otherwise it is a client only. No `--local`, no "runs on mac/pc" logic in the client.
 
 ## Hosts
 
-`~/.config/lai/hosts.toml` (replaces `server =` in host.toml; host.toml keeps engine, gpu, idle_minutes):
+`~/.config/lai/hosts.toml` (replaces `server =` in host.toml; host.toml keeps engine, gpu, idle_minutes for
+the server side). Names are the user's own labels:
 
 ```toml
-default = "pc"
-[hosts.pc]
-url = "http://sdnspc:15240"
-[hosts.mac]
-url = "http://127.0.0.1:15240"
+default = "gpu-box"
+[hosts.gpu-box]
+url = "http://192.168.1.20:15240"
 ```
 
+- No hosts.toml: the one host is `local` = `http://127.0.0.1:15240` (like docker's default socket).
+- `LAI_HOST=<name or url>` overrides the default for one shell, `-H <name or url>` for one command.
 - `lai host ls` (name, url, online, loaded model, default), `lai host add <name> <url>`, `lai host rm <name>`,
-  `lai host use <name>`. `lai setup --server` on a machine adds itself as a host named after it (mac: `mac`).
-- Every command takes `-H <name>`. Without it, a model goes to: the default host if it has the model, else the
-  first host (hosts.toml order) that has it, else an error listing where it could be pulled. Commands without a
-  model (`status`, `unload`) go to all hosts (`status`) or the default host (`unload`).
-- Host offline: skipped with one line (`pc: offline`), never a stack of errors.
+  `lai host use <name>`. Nothing is added automatically.
+- With a model: `-H` / `LAI_HOST` if given; else the default host if it has the model; else the first host
+  (file order) that has it; else an error naming the hosts that could pull it. Without a model: `status` asks all
+  hosts, `unload` the default.
+- Host offline: one line (`gpu-box: offline`), never a stack of errors.
 
 ## Server (same binary, same API on every host)
 
-- Listens on 15240; engine 127.0.0.1:15241; ComfyUI 127.0.0.1:15242 (the Mac's ComfyUI moves from :8188).
-  Mac default listen: 127.0.0.1 only; PC: the tailnet address (today). `--listen` overrides.
+- Listens on 127.0.0.1:15240 by default on every OS; `--listen <addr>` exposes it (e.g. `--listen tailscale`
+  = this machine's tailnet IPv4, or `0.0.0.0:15240` on a trusted LAN). No API key, so exposing is the
+  owner's choice and the docs say so. Engine 127.0.0.1:15241, ComfyUI 127.0.0.1:15242 (Mac ComfyUI leaves :8188).
+- OS and GPU detected, not configured: macOS → llama.cpp Metal; Windows/Linux + NVIDIA → the engine in
+  host.toml (strata, llamacpp, betelgeuse). Linux builds and installs like Windows where the engine has
+  Linux releases; otherwise `lai setup` says what is missing.
 - Existing API stays: `/lai/load|unload|status|models|image`, `/v1/*` with auto-load, one GPU slot with two
   kinds, idle unload, stale-port cleanup, keep-awake (caffeinate on the Mac, SetThreadExecutionState on Windows).
 - New: `POST /lai/pull {"model"}` streams progress lines (NDJSON) and runs pull.go on the server's disk;
   `GET /` serves today's prompt page (web.go) against `/lai/image`.
-- Mac specifics move into the server:
+- macOS specifics move into the server (only when it runs on a Mac):
   - chat: llama.cpp with today's Metal args (golden argv tests unchanged); the GPU wired-limit guard runs at load
     and fails the load with today's message (409).
   - image: qwen-image runs through the same image slot: `Image.Workflow = "qwen-image"` (today's comfy.go graph),
@@ -58,35 +65,37 @@ url = "http://127.0.0.1:15240"
 | `lai bench <model> [-H h]` | tok/s or s/image |
 | `lai host ...` | see Hosts |
 | `lai server [--listen a]` | the daemon (foreground; launchd / scheduled task run it) |
-| `lai setup [--server] [--image] [--dry-run]` | install engines, ComfyUI, models dir; `--server`: autostart (Mac: LaunchAgent in ~/Library/LaunchAgents, no sudo; Windows: today's scheduled task) and add itself to hosts.toml |
+| `lai setup [--server] [--image] [--dry-run]` | install engines, ComfyUI, models dir; `--server` (opt-in): autostart at boot/login (macOS LaunchAgent, Windows scheduled task, Linux systemd user unit), no sudo/admin from lai itself |
 
 Removed: `serve`, `image`, `stop` (→ `unload`), `list` (→ `models`), `--local`, `--pc`. The user is the only
 user: no aliases.
 
 ## OpenCode
 
-One provider per host, named after it (`mac/…`, `pc/…`), baseURL = host url + `/v1`, models = those the host
-can run. `lai setup` renames the old `local` provider to `mac` (keeps user-added models in it). The Mac's
-baseURL stays `http://127.0.0.1:15240/v1`, so nothing else changes for OpenCode.
+`lai setup` writes one provider per host in hosts.toml, named after the host (`gpu-box/qwen4-cyber`), baseURL =
+host url + `/v1`, models = what that host can run. User-added models and providers stay untouched; the old
+`local`/`pc` providers lai wrote are replaced by the host-named ones.
 
 ## Must keep working
 
 Chat speed and args on both machines (golden argv tests), PC image flow and its acceptance results, idle unload,
 auto-load from OpenCode, WoL/shutdown untouched, Windows build, models.toml format (additions only).
 
+## Our own setup after the change (not in the code)
+
+PC: `lai server --listen tailscale` from its scheduled task (today). Mac: client only,
+`lai host add pc http://sdnspc:15240`; `lai server` on the Mac only when wanted (`lai host add mac
+http://127.0.0.1:15240` once).
+
 ## Acceptance
 
-1. Mac: `lai setup --server` installs the LaunchAgent; after a reboot `lai host ls` shows mac and pc online.
-2. `lai chat cyber "hi"` goes to the default host; `-H mac` runs it on the Mac (llama.cpp, same tok/s as
-   `lai bench cyber -H mac` measured before the change).
-3. `lai img "fox"` → PC (klein); `lai img "fox" --model qwen-image` → Mac; prompt page at http://127.0.0.1:15240/.
-4. OpenCode `mac/qwen4-cyber` and `pc/qwen4-uncensored` both answer; idle unload on both.
-5. `lai models` with the PC on and off; `lai pull zimage -H pc` streams progress.
-6. Tests: host selection (default, has-model, -H, offline), hosts.toml load/save, pull streaming, Mac server
-   paths with fakes (wired-limit refusal, qwen-image graph golden), OpenCode provider rename.
-
-## Open questions
-
-1. Host names: `mac` and `pc`, or the machines' names (`ksmbair`, `sdnspc`)? Proposed: `mac`, `pc`.
-2. Mac server autostart at login (always on, holds nothing until asked) or only when a command needs it?
-   Proposed: always on, like the PC.
+1. Fresh machine, no config: `lai models` says no server at 127.0.0.1:15240 and how to start one.
+2. Mac as client: `lai chat cyber "hi"` → pc; `lai img "fox"` → pc (klein); `lai models`, `lai status` list pc.
+3. Mac running `lai server` by hand: `lai chat cyber -H mac "hi"` uses llama.cpp Metal (same tok/s as before);
+   `lai img "fox" --model qwen-image -H mac`; prompt page at http://127.0.0.1:15240/.
+4. OpenCode `pc/qwen4-uncensored` answers; with a mac host, `mac/qwen4-cyber` too; idle unload on both.
+5. `lai pull zimage -H pc` streams progress; PC offline: one line in `models`/`status`.
+6. `grep -ri 'sdnspc\|denes\|ksmbair' *.go models.toml` finds nothing.
+7. Tests: host selection (default, has-model, -H, LAI_HOST, offline, no hosts.toml), hosts.toml load/save,
+   pull streaming, listen address parsing, macOS server paths with fakes (wired-limit refusal, qwen-image
+   graph golden), OpenCode providers per host.
