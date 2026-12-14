@@ -58,7 +58,7 @@ func TestQwen4EngineArgs(t *testing.T) {
 	moe := strings.Fields("-cmoe --moe-cache-mib 3584 --moe-cache-cpu-share 0.95")
 	cases := map[string][]string{
 		"llamacpp": append(append([]string{"-m", first, "-ngl", "99", "-fa", "on"}, moe...), tail...),
-		"strata":   strings.Fields("launch --model-path " + first + " --family qwen4-35b-a3b --model ud-iq4_xs --context 4096 --vision off --access local --port 15240 --yes --no-tui"),
+		"strata":   strings.Fields("launch --model-path " + first + " --family qwen4-35b-a3b --model ud-iq4_xs --context 4096 --vision on --access local --port 15240 --yes --no-tui"),
 		"betelgeuse": append(append(append([]string{"-m", first, "-md", dir + "Qwen4-35B-A3B-DFlash2-MXFP4.gguf"},
 			strings.Fields("--spec-type draft-dflash2 -ngld 99 -ctkd bf16 -ctvd bf16 --spec-draft-n-ubatch 64 --spec-draft-n-max 7 --spec-draft-n-min 1 --spec-draft-p-min 0 --spec-draft-adaptive --spec-verify batched -ngl 99 -fa on")...),
 			moe...), tail...),

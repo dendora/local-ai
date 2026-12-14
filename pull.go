@@ -22,16 +22,30 @@ func runPull(reg *Registry, home string, args []string) error {
 		return err
 	}
 	for _, lf := range it.Files {
-		if err := pullFile(lf); err != nil {
+		if err := pullFile(lf, reg.twins(lf)); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+// twins are the other places the registry keeps a file with the same sha256 (one shard shared by two models).
+func (r *Registry) twins(lf LocalFile) []string {
+	var out []string
+	for _, it := range r.Items() {
+		for _, o := range it.Files {
+			if o.File.SHA256 == lf.File.SHA256 && o.Path != lf.Path {
+				out = append(out, o.Path)
+			}
+		}
+	}
+	return out
+}
+
 // pullFile downloads one file (resuming a .part file) and verifies its sha256.
-// A file that already exists is only verified, never overwritten.
-func pullFile(lf LocalFile) error {
+// A file that already exists is only verified, never overwritten. A verified twin on disk is
+// hardlinked instead of downloaded (no extra disk space).
+func pullFile(lf LocalFile, twins []string) error {
 	name := filepath.Base(lf.Path)
 	if _, err := os.Stat(lf.Path); err == nil {
 		fmt.Printf("%s: verifying\n", name)
@@ -47,6 +61,12 @@ func pullFile(lf LocalFile) error {
 	}
 	if err := os.MkdirAll(filepath.Dir(lf.Path), 0o755); err != nil {
 		return err
+	}
+	for _, t := range twins {
+		if sum, err := fileSHA256(t); err == nil && sum == lf.File.SHA256 && os.Link(t, lf.Path) == nil {
+			fmt.Printf("%s: linked from %s, sha256 ok\n", name, t)
+			return nil
+		}
 	}
 	part := lf.Path + ".part"
 	var err error

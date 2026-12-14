@@ -134,8 +134,11 @@ func TestMergeOpencodePcProviderAndPort(t *testing.T) {
 	if pc.Options["baseURL"] != "http://sdnspc:15240/v1" || pc.Options["timeout"] != float64(600000) {
 		t.Errorf("pc options %v", pc.Options)
 	}
-	if len(pc.Models) != 2 || pc.Models["qwen4"] == nil || pc.Models["qwen4-cyber"] == nil {
-		t.Errorf("pc models %v (qwen4 and cyber have PC engine settings)", pc.Models)
+	if len(pc.Models) != 3 || pc.Models["qwen4"] == nil || pc.Models["qwen4-cyber"] == nil || pc.Models["qwen4-uncensored-gsq"] == nil {
+		t.Errorf("pc models %v (qwen4, cyber and uncensored-gsq have PC engine settings)", pc.Models)
+	}
+	if _, ok := loc.Models["qwen4-uncensored-gsq"]; ok {
+		t.Error("a Strata-only model must not be offered by the Mac's local llama.cpp")
 	}
 	if added, _ := mergeOpencode(r, p, "http://sdnspc:15240", true); len(added) != 0 {
 		t.Errorf("second run adds %v", added)

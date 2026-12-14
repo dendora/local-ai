@@ -139,6 +139,9 @@ func mergeOpencode(reg *Registry, path, server string, write bool) ([]string, er
 		if _, ok := models[c.OpencodeID]; ok || c.OpencodeID == "" {
 			continue
 		}
+		if _, ok := c.Engines["llamacpp"]; !ok { // the Mac runs llama.cpp; a Strata-only model is the PC's
+			continue
+		}
 		models[c.OpencodeID] = openCodeModel(c, k)
 		added = append(added, c.OpencodeID)
 	}
