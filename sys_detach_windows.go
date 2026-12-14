@@ -12,6 +12,11 @@ const (
 
 // detachedAttr starts the new server outside the scheduled task's job (which ends it with the old process) and
 // without a console.
-func detachedAttr() *syscall.SysProcAttr {
-	return &syscall.SysProcAttr{CreationFlags: createBreakawayFromJob | detachedProcess | createNewProcessGroup}
+// breakaway false is the fallback when the job refuses breakaway.
+func detachedAttr(breakaway bool) *syscall.SysProcAttr {
+	flags := uint32(detachedProcess | createNewProcessGroup)
+	if breakaway {
+		flags |= createBreakawayFromJob
+	}
+	return &syscall.SysProcAttr{CreationFlags: flags}
 }

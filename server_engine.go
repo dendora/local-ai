@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -252,9 +253,13 @@ func runServer(reg *Registry, home string, args []string) error {
 		st.FreeMemory = freeMemory()
 	}
 	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second}
+	var restarting atomic.Bool // set before an update closes the server: restartServer ends the process, not main
 	if u, err := newUpdater(); err == nil {
 		s.Updater = u
-		s.Restart = func() { restartServer(m, srv, u.exe) }
+		s.Restart = func() {
+			restarting.Store(true)
+			restartServer(m, srv, u.exe)
+		}
 	}
 	srv.Handler = s.Handler()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -279,6 +284,9 @@ func runServer(reg *Registry, home string, args []string) error {
 	fmt.Printf("lai server on http://%s: %s, %s (idle unload after %d min)\n", ln.Addr(), host.Engine, host.GPU, host.IdleMinutes)
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
+	}
+	if restarting.Load() {
+		select {} // restartServer spawns the new binary (or exits 75) and calls os.Exit
 	}
 	return nil
 }

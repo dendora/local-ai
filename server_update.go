@@ -89,9 +89,16 @@ func restartServer(m *Manager, srv *http.Server, exe string) {
 		cmd := exec.Command(exe, os.Args[1:]...)
 		cmd.Env = append(os.Environ(), restartEnv+"=1")
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-		cmd.SysProcAttr = detachedAttr()
+		cmd.SysProcAttr = detachedAttr(true)
 		if err := cmd.Start(); err != nil {
-			return err
+			// the job may not allow breakaway: a detached child of the job still outlives this process
+			cmd = exec.Command(exe, os.Args[1:]...)
+			cmd.Env = append(os.Environ(), restartEnv+"=1")
+			cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+			cmd.SysProcAttr = detachedAttr(false)
+			if err := cmd.Start(); err != nil {
+				return err
+			}
 		}
 		return cmd.Process.Release()
 	}, os.Exit)
