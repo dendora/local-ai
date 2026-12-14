@@ -304,13 +304,17 @@ func TestWaitGPUFree(t *testing.T) {
 }
 
 func newImageServer(t *testing.T) (*httptest.Server, *fakeComfy, *Manager, *slotFake) {
+	return newImageServerOn(t, testRegistry(t))
+}
+
+func newImageServerOn(t *testing.T, reg *Registry) (*httptest.Server, *fakeComfy, *Manager, *slotFake) {
 	t.Helper()
 	m, _, s := newSlot(t)
 	fc := newFakeComfy(t)
 	eng := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "{}") }))
 	t.Cleanup(eng.Close)
 	target, _ := url.Parse(eng.URL)
-	srv := newServer(m, testRegistry(t), Host{Engine: "strata", GPU: "cuda", IdleMinutes: 20}, target)
+	srv := newServer(m, reg, Host{Engine: "strata", GPU: "cuda", IdleMinutes: 20}, target)
 	srv.ComfyBase = fc.URL
 	hs := httptest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)
@@ -465,7 +469,7 @@ func TestStatusShowsKind(t *testing.T) {
 	}
 	rel()
 	var b strings.Builder
-	printStatus(&b, "http://x", st)
+	printStatus(&b, HostEntry{"x", "http://x"}, st)
 	if !strings.Contains(b.String(), "image (ComfyUI)") {
 		t.Errorf("printStatus: %s", b.String())
 	}
@@ -500,7 +504,7 @@ func TestImageRegistryEntries(t *testing.T) {
 	enc := map[string]string{}
 	for key, wf := range map[string]string{"klein": "klein", "zimage": "zimage"} {
 		im := r.Image[key]
-		if im.Workflow != wf || !im.serverImage() || im.Defaults.W != 1024 || im.Defaults.H != 1024 {
+		if im.Workflow != wf || !im.imageRunnable("cuda") || im.Defaults.W != 1024 || im.Defaults.H != 1024 {
 			t.Errorf("%s: %+v", key, im)
 		}
 		it := mustItem(t, r, key)
@@ -525,9 +529,9 @@ func TestImageRegistryEntries(t *testing.T) {
 	if r.Image["klein"].Defaults.Steps != 4 || r.Image["zimage"].Defaults.Steps != 8 {
 		t.Error("measured step counts")
 	}
-	// the Mac's model is untouched
+	// the Mac server's model: its own ComfyUI home, the qwen-image workflow, not runnable on a CUDA server
 	q := r.Image["qwen-image"]
-	if q.serverImage() || q.Models != "" || q.Home != filepath.Join(home, "ComfyUI") || q.Defaults.W != 768 {
+	if q.Workflow != "qwen-image" || !q.imageRunnable("metal") || q.imageRunnable("cuda") || q.Models != "" || q.Home != filepath.Join(home, "ComfyUI") || q.Defaults.W != 768 {
 		t.Errorf("qwen-image changed: %+v", q)
 	}
 	// the workflows name files the registry provides
@@ -583,20 +587,33 @@ func TestPCGraphsMatchTheBench(t *testing.T) {
 	}
 }
 
-// --- Mac client
+// --- client
 
-func TestRemoteImgSavesPNG(t *testing.T) {
-	hs, _, _, _ := newImageServer(t)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+// imageHost is a lai server with a fake ComfyUI behind it, as a client sees it: a home with a hosts.toml naming it.
+func imageHost(t *testing.T) (home string, reg *Registry, fc *fakeComfy) {
+	t.Helper()
+	home = t.TempDir()
+	reg = testRegistryWithImages(t, home)
+	hs, fc, _, _ := newImageServerOn(t, reg)
+	setHosts(t, home, "default = \"gpu-box\"\n[hosts.gpu-box]\nurl = \""+hs.URL+"\"\n")
+	return home, reg, fc
+}
+
+func setHosts(t *testing.T, home, content string) {
+	t.Helper()
+	os.MkdirAll(filepath.Dir(hostsPath(home)), 0o755)
+	if err := os.WriteFile(hostsPath(home), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestImgSavesPNG(t *testing.T) {
+	home, reg, _ := imageHost(t)
 	var opened []string
 	old := openFile
 	openFile = func(p string) { opened = append(opened, p) }
 	defer func() { openFile = old }()
-	reg := testRegistry(t)
-
-	if err := remoteImg(hs.URL, reg, []string{"a red fox", "--seed", "7"}); err != nil {
+	if err := runImg(reg, home, []string{"a red fox", "--seed", "7"}); err != nil {
 		t.Fatal(err)
 	}
 	files, _ := filepath.Glob(filepath.Join(home, "Pictures", "lai", "*-7.png"))
@@ -610,58 +627,51 @@ func TestRemoteImgSavesPNG(t *testing.T) {
 		t.Errorf("opened %v", opened)
 	}
 	opened = nil
-	if err := remoteImg(hs.URL, reg, []string{"--no-open", "--model", "zimage", "--w", "512", "--h", "512", "a fox"}); err != nil || len(opened) != 0 {
+	if err := runImg(reg, home, []string{"--no-open", "--model", "zimage", "--w", "512", "--h", "512", "a fox"}); err != nil || len(opened) != 0 {
 		t.Errorf("--no-open: %v %v", err, opened)
 	}
-	if err := remoteImg(hs.URL, reg, []string{"x", "--model", "qwen-image"}); err == nil || !strings.Contains(err.Error(), "--local") {
-		t.Errorf("qwen-image on a server: %v", err)
+	if err := runImg(reg, home, []string{"x", "--model", "nope"}); err == nil || !strings.Contains(err.Error(), "unknown image model") {
+		t.Errorf("unknown model: %v", err)
 	}
-	if err := remoteImg(hs.URL, reg, nil); err == nil {
+	if err := runImg(reg, home, nil); err == nil {
 		t.Error("no prompt must fail")
 	}
-	if err := remoteImg(hs.URL, reg, []string{"x", "--w", "1000", "--no-open"}); err == nil || !strings.Contains(err.Error(), "multiple of 16") {
+	if err := runImg(reg, home, []string{"x", "--w", "1000", "--no-open"}); err == nil || !strings.Contains(err.Error(), "multiple of 16") {
 		t.Errorf("server error text: %v", err)
+	}
+	// qwen-image is a Mac server's model: a CUDA server cannot run it, so no host does
+	if err := runImg(reg, home, []string{"x", "--model", "qwen-image", "--no-open"}); err == nil || !strings.Contains(err.Error(), "no host can run qwen-image") {
+		t.Errorf("qwen-image on a cuda server: %v", err)
 	}
 }
 
-func TestImgRoutesToServerOrLocal(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	hs, _, _, _ := newImageServer(t)
-	os.MkdirAll(filepath.Dir(hostPath(home)), 0o755)
-	os.WriteFile(hostPath(home), []byte("server = \""+hs.URL+"\"\n"), 0o644)
-	reg := testRegistry(t)
-	var local []string
-	cmd := routed(func(_ *Registry, _ string, a []string) error { local = a; return nil }, remoteImg)
-	if err := cmd(reg, home, []string{"a fox", "--local"}); err != nil || len(local) != 1 {
-		t.Fatalf("--local: %v %v", err, local)
+// testRegistryWithImages loads the embedded registry under home and creates the picture models' files, so a
+// server built over it reports them as downloaded.
+func testRegistryWithImages(t *testing.T, home string) *Registry {
+	t.Helper()
+	reg, err := LoadRegistry(home)
+	if err != nil {
+		t.Fatal(err)
 	}
-	old := openFile
-	openFile = func(string) {}
-	defer func() { openFile = old }()
-	local = nil
-	if err := cmd(reg, home, []string{"a fox", "--no-open"}); err != nil || local != nil {
-		t.Fatalf("remote: %v %v", err, local)
+	for _, k := range []string{"klein", "zimage"} {
+		for _, lf := range mustItem(t, reg, k).Files {
+			os.MkdirAll(filepath.Dir(lf.Path), 0o755)
+			os.WriteFile(lf.Path, []byte("x"), 0o644)
+		}
 	}
-	if files, _ := filepath.Glob(filepath.Join(home, "Pictures", "lai", "*.png")); len(files) != 1 {
-		t.Errorf("saved %v", files)
-	}
+	return reg
 }
 
 func TestRemoteBenchImage(t *testing.T) {
-	hs, fc, _, _ := newImageServer(t)
-	reg := testRegistry(t)
-	if err := remoteBench(hs.URL, reg, []string{"klein"}); err != nil {
+	home, reg, fc := imageHost(t)
+	if err := runBench(reg, home, []string{"klein"}); err != nil {
 		t.Fatal(err)
 	}
 	if fc.prompts.Load() != 3 {
 		t.Errorf("%d runs", fc.prompts.Load())
 	}
-	if err := remoteBench(hs.URL, reg, []string{"qwen-image"}); err == nil || !strings.Contains(err.Error(), "--local") {
+	if err := runBench(reg, home, []string{"qwen-image"}); err == nil || !strings.Contains(err.Error(), "no host can run qwen-image") {
 		t.Errorf("qwen-image: %v", err)
-	}
-	if err := runBench(reg, t.TempDir(), []string{"klein"}); err == nil || !strings.Contains(err.Error(), "lai server") {
-		t.Errorf("local klein bench: %v", err)
 	}
 }
 
@@ -745,11 +755,11 @@ func TestInstallTopDirAndPinnedDownloads(t *testing.T) {
 	}
 }
 
-func TestSetupImageIsWindowsOnly(t *testing.T) {
-	if runtime.GOOS == "windows" {
+func TestSetupImageIsNotForAMac(t *testing.T) {
+	if runtime.GOOS != "darwin" {
 		t.Skip()
 	}
-	if err := runSetup(testRegistry(t), t.TempDir(), []string{"--image", "--dry-run"}); err == nil || !strings.Contains(err.Error(), "Windows") {
+	if err := runSetup(testRegistry(t), t.TempDir(), []string{"--image", "--dry-run"}); err == nil || !strings.Contains(err.Error(), "Mac") {
 		t.Errorf("got %v", err)
 	}
 }

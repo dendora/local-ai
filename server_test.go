@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -85,18 +87,50 @@ func newTestManager(f *fakeStarter) (*Manager, *fakeClock) {
 
 func TestResolveModel(t *testing.T) {
 	reg := testRegistry(t)
-	for in, want := range map[string]string{
-		"qwen4": "qwen4", "cyber": "cyber", "qwen4-cyber": "cyber", "qwen4-uncensored": "uncensored-gsq", "uncensored": "uncensored-gsq",
-		"uncensored-gsq": "uncensored-gsq", "qwen4-uncensored-gsq": "uncensored-gsq",
+	for _, c := range []struct{ in, engine, want string }{
+		{"qwen4", "strata", "qwen4"}, {"cyber", "strata", "cyber"}, {"qwen4-cyber", "strata", "cyber"},
+		// one name per model: the server resolves it to the build its engine runs
+		{"qwen4-uncensored", "strata", "uncensored-gsq"}, {"uncensored", "strata", "uncensored-gsq"},
+		{"uncensored-gsq", "strata", "uncensored-gsq"}, {"qwen4-uncensored-gsq", "strata", "uncensored-gsq"},
+		{"uncensored", "llamacpp", "uncensored"}, {"qwen4-uncensored", "llamacpp", "uncensored"}, {"uncensored", "betelgeuse", "uncensored"},
 	} {
-		if got, ok := resolveModel(reg, in); !ok || got != want {
-			t.Errorf("%s -> %q %v, want %q", in, got, ok, want)
+		if got, ok := resolveModel(reg, c.in, c.engine); !ok || got != c.want {
+			t.Errorf("%s on %s -> %q %v, want %q", c.in, c.engine, got, ok, c.want)
 		}
 	}
 	for _, in := range []string{"gpt-4", "", "qwen-image"} {
-		if _, ok := resolveModel(reg, in); ok {
+		if _, ok := resolveModel(reg, in, "strata"); ok {
 			t.Errorf("%q must not resolve", in)
 		}
+	}
+}
+
+// What a server runs is decided by its engine and GPU, not by a machine kind.
+func TestServerRunPerEngineAndGPU(t *testing.T) {
+	reg := testRegistry(t)
+	if run, err := reg.serverRun("uncensored", "strata", "cuda"); err != nil || run.Key != "uncensored-gsq" || run.Engine != "strata" {
+		t.Errorf("%+v %v", run, err)
+	}
+	if run, err := reg.serverRun("uncensored", "llamacpp", "metal"); err != nil || run.Key != "uncensored" {
+		t.Errorf("%+v %v", run, err)
+	}
+	if _, err := reg.serverRun("qwen4", "llamacpp", "metal"); err == nil || !strings.Contains(err.Error(), "needs a cuda GPU") {
+		t.Errorf("qwen4 on a Mac server: %v", err)
+	}
+	if _, err := reg.serverRun("qwen4", "llamacpp", "cuda"); err != nil {
+		t.Errorf("qwen4 on llamacpp + cuda: %v", err)
+	}
+	if _, err := reg.serverRun("nope", "llamacpp", "metal"); err == nil || !strings.Contains(err.Error(), "unknown chat model") {
+		t.Errorf("%v", err)
+	}
+	// the old spellings still load: pc = "key" is a variant for every non-llamacpp engine, pc_only a cuda need
+	home := t.TempDir()
+	os.MkdirAll(filepath.Join(home, ".config", "lai"), 0o755)
+	os.WriteFile(filepath.Join(home, ".config", "lai", "models.toml"),
+		[]byte("[chat.a]\npc = \"b\"\npc_only = true\n[chat.b]\n[chat.b.engines.strata]\nfamily = \"f\"\n"), 0o644)
+	r, err := LoadRegistry(home)
+	if err != nil || r.variantKey("a", "strata") != "b" || r.variantKey("a", "llamacpp") != "a" || r.Chat["a"].NeedsGPU != "cuda" {
+		t.Errorf("legacy fields: %v %+v", err, r.Chat["a"])
 	}
 }
 
@@ -373,7 +407,7 @@ func TestProxySendsEngineHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := newServer(m, testRegistry(t), Host{Engine: "strata", GPU: "cuda", IdleMinutes: 20}, target)
-	req := httptest.NewRequest("POST", "http://sdnspc:15240/v1/chat/completions", strings.NewReader(`{"model":"qwen4"}`))
+	req := httptest.NewRequest("POST", "http://gpu-box:15240/v1/chat/completions", strings.NewReader(`{"model":"qwen4"}`))
 	s.Handler().ServeHTTP(httptest.NewRecorder(), req)
 	if got != target.Host {
 		t.Errorf("engine saw Host %q, want %q", got, target.Host)

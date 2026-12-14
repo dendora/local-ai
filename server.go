@@ -347,6 +347,7 @@ type Server struct {
 	// ComfyBase is the ComfyUI behind POST /lai/image (127.0.0.1 only); imgSem lets one image job through at a time.
 	ComfyBase string
 	imgSem    chan struct{}
+	pullMu    sync.Mutex // one pull at a time
 }
 
 func newServer(m *Manager, reg *Registry, host Host, engine *url.URL) *Server {
@@ -367,6 +368,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /lai/status", s.handleStatus)
 	mux.HandleFunc("GET /lai/models", s.handleModels)
 	mux.HandleFunc("POST /lai/image", s.handleImage)
+	mux.HandleFunc("POST /lai/pull", s.handlePull)
+	mux.HandleFunc("GET /{$}", s.handlePage)
 	mux.HandleFunc("/v1/", s.handleV1)
 	return mux
 }
@@ -377,18 +380,14 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
-// resolveModel maps a model name from a request to the registry chat key this server runs: the key itself
-// or the OpenCode id, then the model's PC build (Chat.PC: uncensored -> uncensored-gsq).
-func resolveModel(reg *Registry, name string) (string, bool) {
-	if _, ok := reg.Chat[name]; ok {
-		return reg.pcKey(name), true
+// resolveModel maps a model name from a request to the registry chat key a server running engine uses: the
+// key itself or the OpenCode id, then the build that engine runs (uncensored -> uncensored-gsq on strata).
+func resolveModel(reg *Registry, name, engine string) (string, bool) {
+	key, ok := reg.canonical(name)
+	if !ok {
+		return "", false
 	}
-	for _, k := range sortedKeys(reg.Chat) {
-		if id := reg.Chat[k].OpencodeID; id != "" && id == name {
-			return reg.pcKey(k), true
-		}
-	}
-	return "", false
+	return reg.variantKey(key, engine), true
 }
 
 func (s *Server) status() Status {
@@ -415,11 +414,6 @@ func (s *Server) handleLoad(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": "bad JSON: " + err.Error()})
 		return
 	}
-	key, ok := resolveModel(s.Reg, req.Model)
-	if !ok {
-		writeJSON(w, 404, map[string]string{"error": fmt.Sprintf("unknown model %q (%s)", req.Model, joinKeys(s.Reg))})
-		return
-	}
 	engine := req.Engine
 	if engine == "" {
 		engine = s.Host.Engine
@@ -428,11 +422,16 @@ func (s *Server) handleLoad(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
-	if _, err := s.Reg.Run(key, engine); err != nil {
+	if _, ok := s.Reg.canonical(req.Model); !ok {
+		writeJSON(w, 404, map[string]string{"error": fmt.Sprintf("unknown model %q (%s)", req.Model, joinKeys(s.Reg))})
+		return
+	}
+	run, err := s.Reg.serverRun(req.Model, engine, s.Host.GPU)
+	if err != nil {
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
-	if err := s.M.Load(key, engine); err != nil {
+	if err := s.M.Load(run.Key, engine); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -452,8 +451,11 @@ func joinKeys(reg *Registry) string {
 
 func writeError(w http.ResponseWriter, err error) {
 	var busy busyError
+	var ref refusal
 	switch {
 	case errors.As(err, &busy):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+	case errors.As(err, &ref):
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 	case errors.Is(err, errNoModel), errors.Is(err, errNoImage):
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
@@ -477,8 +479,12 @@ func (s *Server) handleV1(w http.ResponseWriter, r *http.Request) {
 	key := ""
 	if req.Model != "" {
 		var ok bool
-		if key, ok = resolveModel(s.Reg, req.Model); !ok {
+		if key, ok = resolveModel(s.Reg, req.Model, s.Host.Engine); !ok {
 			writeJSON(w, 404, map[string]string{"error": fmt.Sprintf("unknown model %q (%s)", req.Model, joinKeys(s.Reg))})
+			return
+		}
+		if _, err := s.Reg.serverRun(req.Model, s.Host.Engine, s.Host.GPU); err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
 	}

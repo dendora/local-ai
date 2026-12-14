@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -101,7 +102,8 @@ func httpGetString(url string) (string, error) {
 // fetchVerified downloads url into dir (resumable) and checks sha256; returns the file path.
 func fetchVerified(url, sha, dir string) (string, error) {
 	p := filepath.Join(dir, filepath.Base(url))
-	return p, pullFile(LocalFile{Path: p, File: File{URL: url, SHA256: sha}}, nil)
+	return p, pullFile(context.Background(), LocalFile{Path: p, File: File{URL: url, SHA256: sha}}, nil,
+		func(ev PullEvent) { ev.print(os.Stdout, os.Stderr) })
 }
 
 // unzip extracts into dest, refusing paths that leave it.

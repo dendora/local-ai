@@ -29,11 +29,14 @@ type Chat struct {
 	Ctx        int    `toml:"ctx"`
 	Drafter    string `toml:"drafter"` // old entries: the llamacpp drafter (see Engines)
 	OpencodeID string `toml:"opencode_id"`
-	// PC names the key of this model's build on the PC ("uncensored-gsq"): on a lai server this name
-	// (and its OpenCode id) runs that build. Empty: the same key runs there when it has PC engine settings.
-	PC string `toml:"pc"`
-	// PCOnly: llamacpp settings exist (for `lai load --engine llamacpp` on the PC) but the Mac does not run it.
-	PCOnly bool `toml:"pc_only"`
+	// Variants names, per engine, the key of the build a server with that engine runs for this model
+	// (variants = { strata = "uncensored-gsq" }): the name (and its OpenCode id) stays one, the files differ.
+	Variants map[string]string `toml:"variants"`
+	// NeedsGPU limits the model to servers with that GPU ("cuda"); empty runs everywhere its engine does.
+	NeedsGPU string `toml:"needs_gpu"`
+	// Older spellings, still read: pc = "key" is a variant for every engine but llamacpp, pc_only = true is needs_gpu = "cuda".
+	PC     string `toml:"pc"`
+	PCOnly bool   `toml:"pc_only"`
 	// Engines holds run settings per engine ([chat.X.engines.<engine>]). An entry without
 	// any means llamacpp with the old top-level drafter, filled in by LoadRegistry.
 	Engines map[string]EngineCfg `toml:"engines"`
@@ -71,8 +74,9 @@ type Drafter struct {
 type Image struct {
 	Name string `toml:"name"`
 	Home string `toml:"home"`
-	// Models is a models directory for the PC's ComfyUI (files land in <models>/<dest>); Workflow names
-	// the graph lai server builds ("klein", "zimage"). Both empty: the Mac's ComfyUI in Home.
+	// Models is a models directory for a CUDA server's ComfyUI (files land in <models>/<dest>); Home is a Mac
+	// server's ComfyUI (files in <home>/models/<dest>). Workflow names the graph lai server builds
+	// ("qwen-image", "klein", "zimage").
 	Models   string `toml:"models"`
 	Workflow string `toml:"workflow"`
 	Files    []File `toml:"files"`
@@ -118,8 +122,8 @@ func LoadRegistry(home string) (*Registry, error) {
 		if c.Engines == nil {
 			c.Engines = map[string]EngineCfg{}
 		}
-		// The chat-level drafter is the Mac's llama.cpp setup: an entry that has one keeps llamacpp
-		// even when it lists only other engines (cyber, uncensored add strata for the PC).
+		// The chat-level drafter is the llama.cpp setup: an entry that has one keeps llamacpp
+		// even when it lists only other engines (cyber, uncensored add strata).
 		if _, ok := c.Engines["llamacpp"]; !ok && (c.Drafter != "" || len(c.Engines) == 0) {
 			c.Engines["llamacpp"] = EngineCfg{Drafter: c.Drafter}
 		}
@@ -135,11 +139,29 @@ func LoadRegistry(home string) (*Registry, error) {
 		r.Chat[k] = c
 	}
 	for k, c := range r.Chat {
-		if c.PC == "" {
-			continue
+		if c.PC != "" {
+			if c.Variants == nil {
+				c.Variants = map[string]string{}
+			}
+			for _, e := range engineNames {
+				if _, ok := c.Variants[e]; !ok && e != "llamacpp" {
+					c.Variants[e] = c.PC
+				}
+			}
 		}
-		if t, ok := r.Chat[c.PC]; !ok || c.PC == k || t.PC != "" {
-			return nil, fmt.Errorf("models.toml: chat.%s: pc = %q must name another chat model without its own pc", k, c.PC)
+		if c.PCOnly && c.NeedsGPU == "" {
+			c.NeedsGPU = "cuda"
+		}
+		r.Chat[k] = c
+	}
+	for k, c := range r.Chat {
+		for e, v := range c.Variants {
+			if _, err := engineByName(e); err != nil {
+				return nil, fmt.Errorf("models.toml: chat.%s: variants: %w", k, err)
+			}
+			if t, ok := r.Chat[v]; !ok || v == k || len(t.Variants) > 0 {
+				return nil, fmt.Errorf("models.toml: chat.%s: variants.%s = %q must name another chat model without variants of its own", k, e, v)
+			}
 		}
 	}
 	for k, d := range r.Drafters {
@@ -207,7 +229,7 @@ func (r Run) files() []string {
 	return out
 }
 
-// filePath is where a model file lives: <models>/<dest> for the PC's models, else <home>/models/<dest>.
+// filePath is where a model file lives: <models>/<dest> for a CUDA server's models, else <home>/models/<dest>.
 func (im Image) filePath(f File) string {
 	if im.Models != "" {
 		return filepath.Join(im.Models, f.LocalName())
@@ -215,84 +237,66 @@ func (im Image) filePath(f File) string {
 	return filepath.Join(im.Home, "models", f.LocalName())
 }
 
-// serverImage reports whether lai server makes this model's pictures (the PC models), not the Mac's ComfyUI.
-func (im Image) serverImage() bool { return im.Workflow != "" }
-
-// defaultImageModel is what lai img asks a server for without --model.
+// defaultImageModel is what a server makes pictures with when the request names none (else its first picture model).
 const defaultImageModel = "klein"
 
-// pcKey is the registry key a lai server runs for key (see Chat.PC).
-func (r *Registry) pcKey(key string) string {
-	if c, ok := r.Chat[key]; ok && c.PC != "" {
-		return c.PC
+// variantKey is the registry key a server running engine uses for key (see Chat.Variants).
+func (r *Registry) variantKey(key, engine string) string {
+	if v := r.Chat[key].Variants[engine]; v != "" {
+		return v
 	}
 	return key
 }
 
-// pcTarget reports whether another model names key as its PC build (so key is not listed on its own).
-func (r *Registry) pcTarget(key string) bool {
+// isVariant reports whether another model names key as its build for some engine (so key is not listed on its own).
+func (r *Registry) isVariant(key string) bool {
 	for _, c := range r.Chat {
-		if c.PC == key {
-			return true
-		}
-	}
-	return false
-}
-
-// runsOnMac: a llamacpp chat model, or a local (ComfyUI on the Mac) image model.
-func (r *Registry) runsOnMac(key string) bool {
-	if c, ok := r.Chat[key]; ok {
-		_, ll := c.Engines["llamacpp"]
-		return ll && !c.PCOnly
-	}
-	im, ok := r.Image[key]
-	return ok && !im.serverImage()
-}
-
-// runsOnPC: a model with a PC build or non-llamacpp engine settings, or a picture model a server makes.
-func (r *Registry) runsOnPC(key string) bool {
-	if c, ok := r.Chat[key]; ok {
-		return c.PC != "" || c.ownPC()
-	}
-	im, ok := r.Image[key]
-	return ok && im.serverImage()
-}
-
-// ownPC: the model has settings for an engine a PC runs (anything but llamacpp), or is PC-only.
-func (c Chat) ownPC() bool {
-	if c.PCOnly {
-		return true
-	}
-	for e := range c.Engines {
-		if e != "llamacpp" {
-			return true
-		}
-	}
-	return false
-}
-
-// pcRun resolves a chat model for the engine a PC runs: the host's default when the model has settings
-// for it, else its first non-llamacpp engine. The files it needs are Run.files (no drafter Strata does not use).
-func (r *Registry) pcRun(key, hostEngine string) (Run, bool) {
-	c, ok := r.Chat[key]
-	if !ok {
-		return Run{}, false
-	}
-	name := hostEngine
-	if _, has := c.Engines[name]; !has {
-		name = ""
-		for _, e := range sortedKeys(c.Engines) {
-			if e != "llamacpp" {
-				name = e
-				break
+		for _, v := range c.Variants {
+			if v == key {
+				return true
 			}
 		}
 	}
-	if name == "" {
-		return Run{}, false
+	return false
+}
+
+// canonical maps a name a user or client sends (registry key or OpenCode id) to the registry chat key.
+func (r *Registry) canonical(name string) (string, bool) {
+	if _, ok := r.Chat[name]; ok {
+		return name, true
 	}
-	run, err := r.Run(key, name)
-	return run, err == nil
+	for _, k := range sortedKeys(r.Chat) {
+		if id := r.Chat[k].OpencodeID; id != "" && id == name {
+			return k, true
+		}
+	}
+	return "", false
+}
+
+// gpuOK: the model runs on a server with this GPU.
+func (c Chat) gpuOK(gpu string) bool { return c.NeedsGPU == "" || c.NeedsGPU == gpu }
+
+// serverRun resolves a chat model name for a server with this engine and GPU: the name, then the build that
+// engine runs (uncensored -> uncensored-gsq on strata), then the run settings.
+func (r *Registry) serverRun(name, engine, gpu string) (Run, error) {
+	key, ok := r.canonical(name)
+	if !ok {
+		return Run{}, fmt.Errorf("unknown chat model %q (%s)", name, strings.Join(sortedKeys(r.Chat), ", "))
+	}
+	run, err := r.Run(r.variantKey(key, engine), engine)
+	if err != nil {
+		return Run{}, err
+	}
+	if !run.Chat.gpuOK(gpu) {
+		return Run{}, fmt.Errorf("%s needs a %s GPU; this server has %s", key, run.Chat.NeedsGPU, gpu)
+	}
+	return run, nil
+}
+
+// imageRunnable: a server with this GPU can make this model's pictures. Mac models (metal) use the ComfyUI in
+// Home, the others the lai-managed install with the models directory.
+func (im Image) imageRunnable(gpu string) bool {
+	return im.Workflow != "" && (gpu == "metal") == (im.Models == "")
 }
 
 func (d Drafter) path() string { return filepath.Join(d.Dir, d.File.LocalName()) }

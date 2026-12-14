@@ -7,16 +7,22 @@ button{font:inherit;padding:.5rem 1.2rem;cursor:pointer}img{max-width:100%;borde
 #s{color:#59636e}</style>
 <h1>lai image</h1>
 <form id=f><textarea name=prompt aria-label=Prompt placeholder="Describe the image" required></textarea>
-<div class=row><label>Size <select name=size><option value=768 selected>768 × 768 (~3 min)</option>
-<option value=1024>1024 × 1024 (~5 min)</option></select></label>
+<div class=row><label>Model <select name=model id=m><option value="">default</option></select></label>
+<label>Size <select name=size><option value=0 selected>model default</option><option value=512>512 × 512</option>
+<option value=768>768 × 768</option><option value=1024>1024 × 1024</option></select></label>
 <label>Seed <input name=seed size=10 placeholder=random inputmode=numeric></label><button>Generate image</button></div></form>
 <div id=s role=status></div><div id=out></div>
 <script>
-const f=document.getElementById('f'),s=document.getElementById('s'),out=document.getElementById('out');
+const f=document.getElementById('f'),s=document.getElementById('s'),out=document.getElementById('out'),m=document.getElementById('m');
+fetch('/lai/models').then(r=>r.json()).then(j=>{for(const x of j.models.filter(x=>x.kind==='image')){
+const o=document.createElement('option');o.value=x.key;o.textContent=x.key+(x.downloaded?'':' (not downloaded)');m.append(o)}}).catch(()=>{});
 f.onsubmit=async e=>{e.preventDefault();const b=f.querySelector('button');b.disabled=true;
 const t0=Date.now(),tick=setInterval(()=>s.textContent='Generating… '+Math.round((Date.now()-t0)/1000)+'s',1000);
-try{const r=await fetch('/gen',{method:'POST',body:new URLSearchParams(new FormData(f))});const j=await r.json();
-if(!r.ok)throw new Error(j.error);s.textContent=`Done in ${Math.round(j.seconds)}s · seed ${j.seed}`;
-const img=new Image();img.src='/img/'+encodeURIComponent(j.file);img.alt=f.prompt.value;out.prepend(img);}
+try{const size=+f.size.value,seed=parseInt(f.seed.value,10),body={model:f.model.value,prompt:f.prompt.value};
+if(size){body.w=size;body.h=size}if(seed>=0)body.seed=seed;
+const r=await fetch('/lai/image',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+if(!r.ok)throw new Error((await r.json()).error||('HTTP '+r.status));
+s.textContent=`Done in ${Math.round((Date.now()-t0)/1000)}s · seed ${r.headers.get('X-Lai-Seed')}`;
+const img=new Image();img.src=URL.createObjectURL(await r.blob());img.alt=f.prompt.value;out.prepend(img);}
 catch(err){s.textContent='Error: '+err.message}finally{clearInterval(tick);b.disabled=false}};
 </script>

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -17,6 +18,8 @@ import (
 	"testing"
 	"time"
 )
+
+func noRep(PullEvent) {}
 
 func testRegistry(t *testing.T) *Registry {
 	t.Helper()
@@ -98,6 +101,7 @@ func TestLlamaArgsMatchQwen4Serve(t *testing.T) {
 	}
 }
 
+// The qwen-image workflow (a Mac server's picture model) is the graph of the old qimg.py, node for node.
 func TestGraphMatchesQimg(t *testing.T) {
 	b, err := os.ReadFile("testdata/graph.json") // generated from qimg.py graph("a lighthouse at dusk", 768, 512, 4, 11)
 	if err != nil {
@@ -106,7 +110,11 @@ func TestGraphMatchesQimg(t *testing.T) {
 	var want any
 	json.Unmarshal(b, &want)
 	var got any
-	gb, _ := json.Marshal(graph("a lighthouse at dusk", 768, 512, 4, 11))
+	g, err := workflowGraph("qwen-image", "a lighthouse at dusk", 768, 512, 4, 11)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gb, _ := json.Marshal(g)
 	json.Unmarshal(gb, &got)
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("graph differs from qimg.py:\n got %s\nwant %s", gb, b)
@@ -126,15 +134,12 @@ func TestGuards(t *testing.T) {
 		err     error
 		wantErr string
 	}{
-		{"ok", fakeEnv(19456, nil).checkChat(15240), ""},
-		{"limit just ok", fakeEnv(19000, nil).checkChat(15240), ""},
-		{"limit low", fakeEnv(8000, nil).checkChat(15240), "sudo sysctl iogpu.wired_limit_mb=19456"},
-		{"port busy", fakeEnv(19456, map[int]string{15240: "llama-server (pid 7)"}).checkChat(15240), "port 15240 busy (llama-server (pid 7))"},
-		{"custom port free", fakeEnv(19456, map[int]string{15240: "x (pid 1)"}).checkChat(9000), ""},
-		{"comfy running", fakeEnv(19456, map[int]string{8188: "python (pid 9)"}).checkChat(15240), "ComfyUI is running"},
-		{"image ok", fakeEnv(100, nil).checkImage(), ""},
-		{"image vs chat", fakeEnv(19456, map[int]string{15240: "llama-server (pid 7)"}).checkImage(), "chat model is running"},
-		{"image twice", fakeEnv(19456, map[int]string{8188: "python (pid 9)"}).checkImage(), "ComfyUI already running"},
+		{"ok", fakeEnv(19456, nil).checkChat(15241), ""},
+		{"limit just ok", fakeEnv(19000, nil).checkChat(15241), ""},
+		{"limit low", fakeEnv(8000, nil).checkChat(15241), "sudo sysctl iogpu.wired_limit_mb=19456"},
+		{"port busy", fakeEnv(19456, map[int]string{15241: "llama-server (pid 7)"}).checkChat(15241), "port 15241 busy (llama-server (pid 7))"},
+		{"other port free", fakeEnv(19456, map[int]string{15241: "x (pid 1)"}).checkChat(9000), ""},
+		{"no wired guard off the Mac", Env{PortOwner: func(int) string { return "" }}.checkChat(15241), ""},
 	}
 	for _, c := range cases {
 		switch {
@@ -144,7 +149,11 @@ func TestGuards(t *testing.T) {
 			t.Errorf("%s: got %v, want %q", c.name, c.err, c.wantErr)
 		}
 	}
-	if err := (Env{PortOwner: func(int) string { return "" }, WiredMB: func() (int, error) { return 0, errors.New("boom") }}).checkChat(15240); err == nil {
+	var ref refusal
+	if err := fakeEnv(8000, nil).checkChat(15241); !errors.As(err, &ref) {
+		t.Errorf("a low GPU limit is a refusal (HTTP 409), got %T", err)
+	}
+	if err := (Env{PortOwner: func(int) string { return "" }, WiredMB: func() (int, error) { return 0, errors.New("boom") }}).checkChat(15241); err == nil {
 		t.Error("sysctl failure must refuse")
 	}
 }
@@ -159,67 +168,16 @@ func TestParseLsof(t *testing.T) {
 	}
 }
 
-func TestImgTraversalRejected(t *testing.T) {
-	root := t.TempDir()
-	out := filepath.Join(root, "output")
-	os.Mkdir(out, 0o755)
-	os.WriteFile(filepath.Join(out, "a.png"), []byte("png"), 0o644)
-	os.WriteFile(filepath.Join(out, "a.txt"), []byte("x"), 0o644)
-	os.WriteFile(filepath.Join(root, "secret.png"), []byte("s"), 0o644)
-	os.Symlink(filepath.Join(root, "secret.png"), filepath.Join(out, "link.png"))
-	os.Mkdir(filepath.Join(out, "sub"), 0o755)
-	os.WriteFile(filepath.Join(out, "sub", "b.png"), []byte("b"), 0o644)
-
-	for _, name := range []string{"a.png"} {
-		if _, ok := imgPath(out, name); !ok {
-			t.Errorf("%s should be served", name)
-		}
+func TestParseSS(t *testing.T) {
+	name, pid := parseSS(`LISTEN 0 4096 127.0.0.1:15241 0.0.0.0:* users:(("llama-server",pid=4321,fd=7))` + "\n")
+	if name != "llama-server" || pid != 4321 {
+		t.Errorf("%q %d", name, pid)
 	}
-	for _, name := range []string{"../secret.png", "..%2Fsecret.png", "/etc/passwd", "a.txt", "sub/b.png", "link.png", "missing.png", "", "sub"} {
-		if p, ok := imgPath(out, name); ok {
-			t.Errorf("%q must be rejected, got %s", name, p)
-		}
+	if _, pid := parseSS(""); pid != 0 {
+		t.Error("empty output must mean free")
 	}
-}
-
-func TestWebImgTraversalOverHTTP(t *testing.T) {
-	root := t.TempDir()
-	out := filepath.Join(root, "output")
-	os.Mkdir(out, 0o755)
-	os.WriteFile(filepath.Join(out, "a.png"), []byte("png"), 0o644)
-	os.WriteFile(filepath.Join(root, "secret.png"), []byte("s"), 0o644)
-	srv := httptest.NewServer(webHandler{out, 4})
-	defer srv.Close()
-	for path, want := range map[string]int{"/img/a.png": 200, "/img/..%2Fsecret.png": 404, "/img/../secret.png": 404} {
-		req, _ := http.NewRequest("GET", srv.URL+path, nil)
-		req.URL.Opaque = "//" + req.URL.Host + path // send the path unmodified
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp.Body.Close()
-		if resp.StatusCode != want {
-			t.Errorf("%s: %d, want %d", path, resp.StatusCode, want)
-		}
-	}
-}
-
-func TestMergeOpencodeKeepsExisting(t *testing.T) {
-	r := testRegistry(t)
-	p := filepath.Join(t.TempDir(), "opencode.json")
-	os.WriteFile(p, []byte(`{"provider":{"local":{"npm":"x","models":{"inkling":{"name":"Inkling"},"qwen4-cyber":{"name":"mine"}}}},"other":1}`), 0o644)
-	added, err := mergeOpencode(r, p, "", true)
-	if err != nil || !reflect.DeepEqual(added, []string{"local baseURL http://127.0.0.1:15240/v1", "local timeout", "qwen4-uncensored"}) {
-		t.Fatalf("added %v, err %v", added, err)
-	}
-	b, _ := os.ReadFile(p)
-	for _, s := range []string{`"inkling"`, `"name": "mine"`, `"other": 1`, `"qwen4-uncensored"`} {
-		if !strings.Contains(string(b), s) {
-			t.Errorf("missing %s in %s", s, b)
-		}
-	}
-	if added, _ := mergeOpencode(r, p, "", true); len(added) != 0 {
-		t.Errorf("second run must add nothing, got %v", added)
+	if _, pid := parseSS("LISTEN 0 4096 127.0.0.1:15241 0.0.0.0:*\n"); pid != 0 {
+		t.Error("a listener without a process column is not ours to name")
 	}
 }
 
@@ -235,7 +193,7 @@ func TestPullResumesVerifiesAndKeepsGoodFile(t *testing.T) {
 
 	os.MkdirAll(filepath.Dir(dest), 0o755)
 	os.WriteFile(dest+".part", data[:3000], 0o644) // interrupted earlier
-	if err := pullFile(lf, nil); err != nil {
+	if err := pullFile(context.Background(), lf, nil, noRep); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(dest); !bytes.Equal(b, data) {
@@ -244,15 +202,15 @@ func TestPullResumesVerifiesAndKeepsGoodFile(t *testing.T) {
 	if exists(dest + ".part") {
 		t.Error(".part left behind")
 	}
-	if err := pullFile(lf, nil); err != nil { // verified file stays
+	if err := pullFile(context.Background(), lf, nil, noRep); err != nil { // verified file stays
 		t.Fatal(err)
 	}
 	lf.File.SHA256 = strings.Repeat("0", 64)
-	if err := pullFile(lf, nil); err == nil || !exists(dest) {
+	if err := pullFile(context.Background(), lf, nil, noRep); err == nil || !exists(dest) {
 		t.Errorf("existing file with wrong sum must error and stay: %v", err)
 	}
 	os.Remove(dest)
-	if err := pullFile(lf, nil); err == nil || exists(dest) || exists(dest+".part") {
+	if err := pullFile(context.Background(), lf, nil, noRep); err == nil || exists(dest) || exists(dest+".part") {
 		t.Errorf("mismatch on download must delete the partial: %v", err)
 	}
 }
@@ -275,7 +233,7 @@ func TestPullLinksVerifiedTwin(t *testing.T) {
 	os.WriteFile(bad, []byte("other bytes"), 0o644)
 	dest := filepath.Join(dir, "b", "s.gguf")
 	lf := LocalFile{dest, File{URL: srv.URL, SHA256: hex.EncodeToString(sum[:])}}
-	if err := pullFile(lf, []string{bad, twin}); err != nil {
+	if err := pullFile(context.Background(), lf, []string{bad, twin}, noRep); err != nil {
 		t.Fatal(err)
 	}
 	a, _ := os.Stat(twin)
@@ -349,7 +307,7 @@ func TestPullResumesAfterStall(t *testing.T) {
 	defer func() { stallTimeout = old }()
 	sum := sha256.Sum256(data)
 	dest := filepath.Join(t.TempDir(), "f.bin")
-	if err := pullFile(LocalFile{dest, File{URL: srv.URL, SHA256: hex.EncodeToString(sum[:])}}, nil); err != nil {
+	if err := pullFile(context.Background(), LocalFile{dest, File{URL: srv.URL, SHA256: hex.EncodeToString(sum[:])}}, nil, noRep); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(dest); !bytes.Equal(b, data) {

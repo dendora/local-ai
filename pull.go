@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,16 +14,90 @@ import (
 	"time"
 )
 
-func runPull(reg *Registry, home string, args []string) error {
-	if len(args) != 1 {
-		return fmt.Errorf("usage: lai pull <model>")
+// Progress of a pull, one JSON line each on POST /lai/pull (see handlePull) and in the client's output.
+const (
+	pullVerifying  = "verifying"  // File exists, its sha256 is being checked
+	pullOK         = "ok"         // File exists and is right
+	pullLinked     = "linked"     // File hardlinked from Note, a verified twin
+	pullDownloaded = "downloaded" // File downloaded and verified
+	pullProgress   = "progress"   // Done of Total bytes of File
+	pullRetry      = "retry"      // a download failed; Note says why, it resumes
+	pullDone       = "done"       // all files are there
+)
+
+// PullEvent is one progress line; Error ends the stream with a failure.
+type PullEvent struct {
+	File   string `json:"file,omitempty"`
+	Status string `json:"status,omitempty"`
+	Done   int64  `json:"done,omitempty"`
+	Total  int64  `json:"total,omitempty"`
+	Note   string `json:"note,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+
+// pullFiles lists the files a server with this engine and GPU needs for a model name: a chat model's files and
+// drafter for that engine (the build it runs: uncensored -> uncensored-gsq on strata), or a picture model's files.
+func (r *Registry) pullFiles(name, engine, gpu string) ([]LocalFile, error) {
+	if im, ok := r.Image[name]; ok {
+		if !im.imageRunnable(gpu) {
+			return nil, fmt.Errorf("%s does not run on this server (%s GPU)", name, gpu)
+		}
+		it, err := r.Item(name)
+		return it.Files, err
 	}
-	it, err := reg.Item(args[0])
+	run, err := r.serverRun(name, engine, gpu)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	for _, lf := range it.Files {
-		if err := pullFile(lf, reg.twins(lf)); err != nil {
+	var out []LocalFile
+	for i, f := range run.Chat.Files {
+		out = append(out, LocalFile{run.Chat.paths()[i], f})
+	}
+	if run.HasDrafter {
+		out = append(out, LocalFile{run.Drafter.path(), run.Drafter.File})
+	}
+	return out, nil
+}
+
+// handlePull is POST /lai/pull {"model"}: downloads and verifies the model's files on this server's disk and streams
+// PullEvent lines (NDJSON); the last line is {"status":"done"} or {"error":...}. One pull at a time.
+func (s *Server) handlePull(w http.ResponseWriter, r *http.Request) {
+	var req struct{ Model string }
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSON(w, 400, map[string]string{"error": "bad JSON: " + err.Error()})
+		return
+	}
+	files, err := s.Reg.pullFiles(req.Model, s.Host.Engine, s.Host.GPU)
+	if err != nil {
+		writeJSON(w, 404, map[string]string{"error": err.Error()})
+		return
+	}
+	if !s.pullMu.TryLock() {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "another pull is running"})
+		return
+	}
+	defer s.pullMu.Unlock()
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.WriteHeader(http.StatusOK)
+	fl, _ := w.(http.Flusher)
+	enc := json.NewEncoder(w)
+	rep := func(ev PullEvent) {
+		enc.Encode(ev)
+		if fl != nil {
+			fl.Flush()
+		}
+	}
+	if err := pullAll(r.Context(), s.Reg, files, rep); err != nil {
+		rep(PullEvent{Error: err.Error()})
+		return
+	}
+	rep(PullEvent{Status: pullDone})
+}
+
+// pullAll downloads and verifies files, reporting progress; ctx ends it (the client went away: a .part file stays and resumes).
+func pullAll(ctx context.Context, reg *Registry, files []LocalFile, rep func(PullEvent)) error {
+	for _, lf := range files {
+		if err := pullFile(ctx, lf, reg.twins(lf), rep); err != nil {
 			return err
 		}
 	}
@@ -45,10 +120,10 @@ func (r *Registry) twins(lf LocalFile) []string {
 // pullFile downloads one file (resuming a .part file) and verifies its sha256.
 // A file that already exists is only verified, never overwritten. A verified twin on disk is
 // hardlinked instead of downloaded (no extra disk space).
-func pullFile(lf LocalFile, twins []string) error {
+func pullFile(ctx context.Context, lf LocalFile, twins []string, rep func(PullEvent)) error {
 	name := filepath.Base(lf.Path)
 	if _, err := os.Stat(lf.Path); err == nil {
-		fmt.Printf("%s: verifying\n", name)
+		rep(PullEvent{File: name, Status: pullVerifying})
 		sum, err := fileSHA256(lf.Path)
 		if err != nil {
 			return err
@@ -56,7 +131,7 @@ func pullFile(lf LocalFile, twins []string) error {
 		if sum != lf.File.SHA256 {
 			return fmt.Errorf("%s exists but its sha256 is %s, expected %s; not touching it", lf.Path, sum, lf.File.SHA256)
 		}
-		fmt.Printf("%s: ok\n", name)
+		rep(PullEvent{File: name, Status: pullOK})
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(lf.Path), 0o755); err != nil {
@@ -64,17 +139,20 @@ func pullFile(lf LocalFile, twins []string) error {
 	}
 	for _, t := range twins {
 		if sum, err := fileSHA256(t); err == nil && sum == lf.File.SHA256 && os.Link(t, lf.Path) == nil {
-			fmt.Printf("%s: linked from %s, sha256 ok\n", name, t)
+			rep(PullEvent{File: name, Status: pullLinked, Note: t})
 			return nil
 		}
 	}
 	part := lf.Path + ".part"
 	var err error
 	for try := 1; try <= downloadTries; try++ {
-		if err = download(lf.File.URL, part); err == nil {
+		if err = download(ctx, lf.File.URL, part, rep); err == nil {
 			break
 		}
-		fmt.Fprintf(os.Stderr, "\n%s: %v (try %d of %d)\n", name, err, try, downloadTries)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		rep(PullEvent{File: name, Status: pullRetry, Note: fmt.Sprintf("%v (try %d of %d)", err, try, downloadTries)})
 	}
 	if err != nil {
 		return err
@@ -87,7 +165,7 @@ func pullFile(lf LocalFile, twins []string) error {
 		os.Remove(part)
 		return fmt.Errorf("%s: sha256 mismatch (got %s, want %s); partial file deleted", name, sum, lf.File.SHA256)
 	}
-	fmt.Printf("%s: downloaded, sha256 ok\n", name)
+	rep(PullEvent{File: name, Status: pullDownloaded})
 	return os.Rename(part, lf.Path)
 }
 
@@ -96,8 +174,11 @@ const downloadTries = 5
 // stallTimeout ends a download that receives nothing for this long; pullFile resumes it.
 var stallTimeout = 60 * time.Second
 
-func download(url, part string) error {
-	ctx, cancel := context.WithCancel(context.Background())
+// progressEvery is how often a running download reports (shortened in tests).
+var progressEvery = 2 * time.Second
+
+func download(parent context.Context, url, part string, rep func(PullEvent)) error {
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	stall := time.AfterFunc(stallTimeout, cancel)
 	defer stall.Stop()
@@ -147,13 +228,15 @@ func download(url, part string) error {
 			return err
 		}
 		done += int64(n)
-		if time.Since(last) > 2*time.Second {
-			fmt.Fprintf(os.Stderr, "\r%s: %.1f / %.1f GB", filepath.Base(part), gb(done), gb(total))
+		if time.Since(last) > progressEvery {
+			rep(PullEvent{File: strings.TrimSuffix(filepath.Base(part), ".part"), Status: pullProgress, Done: done, Total: total})
 			last = time.Now()
 		}
 		if rerr == io.EOF {
-			fmt.Fprintln(os.Stderr)
 			return nil
+		}
+		if rerr != nil && parent.Err() != nil {
+			return parent.Err()
 		}
 		if rerr != nil && ctx.Err() != nil {
 			return fmt.Errorf("download stalled for %s", stallTimeout)
