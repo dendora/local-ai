@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -215,7 +216,11 @@ func runServer(reg *Registry, home string, args []string) error {
 	if err != nil {
 		return err
 	}
-	ln, err := net.Listen("tcp", addr)
+	wait := time.Duration(0)
+	if os.Getenv(restartEnv) == "1" {
+		wait = 30 * time.Second // started by an update: the old server may still be closing the port
+	}
+	ln, err := listenRetry(addr, wait, 250*time.Millisecond)
 	if err != nil {
 		return err
 	}
@@ -247,7 +252,16 @@ func runServer(reg *Registry, home string, args []string) error {
 		}
 		st.FreeMemory = freeMemory()
 	}
-	srv := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second}
+	var restarting atomic.Bool // set before an update closes the server: restartServer ends the process, not main
+	if u, err := newUpdater(); err == nil {
+		s.Updater = u
+		s.Restart = func() {
+			restarting.Store(true)
+			restartServer(m, srv, u.exe)
+		}
+	}
+	srv.Handler = s.Handler()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go func() {
@@ -270,6 +284,9 @@ func runServer(reg *Registry, home string, args []string) error {
 	fmt.Printf("lai server on http://%s: %s, %s (idle unload after %d min)\n", ln.Addr(), host.Engine, host.GPU, host.IdleMinutes)
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
+	}
+	if restarting.Load() {
+		select {} // restartServer spawns the new binary (or exits 75) and calls os.Exit
 	}
 	return nil
 }

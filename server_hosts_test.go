@@ -553,7 +553,7 @@ func TestLaunchAgentAndSystemdUnit(t *testing.T) {
 	plist := launchAgentPlist("/Users/me/.local/bin/lai", "tailscale", "/Users/me/.cache/lai/server.log")
 	for _, s := range []string{"<key>Label</key><string>local.lai-server</string>",
 		"<array><string>/Users/me/.local/bin/lai</string><string>server</string><string>--listen</string><string>tailscale</string></array>",
-		"<key>RunAtLoad</key><true/>", "<key>KeepAlive</key><true/>", "<string>/Users/me/.cache/lai/server.log</string>"} {
+		"<key>RunAtLoad</key><true/>", "<key>LAI_SUPERVISED</key><string>1</string>", "<key>KeepAlive</key><true/>", "<string>/Users/me/.cache/lai/server.log</string>"} {
 		if !strings.Contains(plist, s) {
 			t.Errorf("plist lacks %s:\n%s", s, plist)
 		}
@@ -561,7 +561,7 @@ func TestLaunchAgentAndSystemdUnit(t *testing.T) {
 	if p := launchAgentPlist("/a&b/lai", "", "/l"); !strings.Contains(p, "<array><string>/a&amp;b/lai</string><string>server</string></array>") {
 		t.Errorf("%s", p)
 	}
-	want := "[Unit]\nDescription=lai server\n\n[Service]\nExecStart=/home/me/bin/lai server --listen 0.0.0.0:15240\nRestart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n"
+	want := "[Unit]\nDescription=lai server\n\n[Service]\nExecStart=/home/me/bin/lai server --listen 0.0.0.0:15240\nEnvironment=LAI_SUPERVISED=1\nRestart=always\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n"
 	if got := systemdUnit("/home/me/bin/lai", "0.0.0.0:15240"); got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}

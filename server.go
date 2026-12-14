@@ -118,6 +118,13 @@ func (m *Manager) Status() Status {
 	return s
 }
 
+// Busy says whether a load, a request or a picture is in progress (an update must wait).
+func (m *Manager) Busy() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.op != nil || m.state == stLoading || m.inflight > 0
+}
+
 // Load makes key the running model on engine ("" = default) and returns when it is ready.
 func (m *Manager) Load(key, engine string) error {
 	rel, err := m.ensure(key, engine, false)
@@ -349,6 +356,10 @@ type Server struct {
 	ComfyBase string
 	imgSem    chan struct{}
 	pullMu    sync.Mutex // one pull at a time
+	// Updater replaces this server's binary (POST /lai/update; nil: not offered); Restart then ends this process
+	// so the new binary serves (the real one never returns).
+	Updater *updater
+	Restart func()
 }
 
 func newServer(m *Manager, reg *Registry, host Host, engine *url.URL) *Server {
@@ -370,6 +381,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /lai/models", s.handleModels)
 	mux.HandleFunc("POST /lai/image", s.handleImage)
 	mux.HandleFunc("POST /lai/pull", s.handlePull)
+	mux.HandleFunc("POST /lai/update", s.handleUpdate)
 	mux.HandleFunc("GET /{$}", s.handlePage)
 	mux.HandleFunc("/v1/", s.handleV1)
 	return mux
