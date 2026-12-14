@@ -80,16 +80,8 @@ func runSetup(reg *Registry, home string, args []string) error {
 			}
 		}
 	}
-	for _, it := range reg.Items() {
-		if im, ok := reg.Image[it.Key]; ok && im.serverImage() && runtime.GOOS == "darwin" {
-			continue // the PC's picture models are not the Mac's to pull
-		}
-		for _, lf := range it.Files {
-			if !exists(lf.Path) {
-				fmt.Printf("todo  model %s: lai pull %s\n", it.Key, it.Key)
-				break
-			}
-		}
+	for _, k := range reg.todoModels(runtime.GOOS == "darwin", engine) {
+		fmt.Printf("todo  model %s: lai pull %s\n", k, k)
 	}
 	return nil
 }

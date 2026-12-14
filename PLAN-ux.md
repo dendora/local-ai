@@ -1,6 +1,14 @@
 # Plan: one way to see and use the models (UX/DX)
 
-Status: approved 2026-12-14 (no transition period: the user is the only user).
+Status: implemented on branch `feat/ux` (approved 2026-12-14, no transition period: the user is the only user).
+
+Implementation notes (changes to the plan):
+- `qwen4` has a `llamacpp` engine entry (for the PC's `--engine llamacpp`), so "mac if it has llamacpp settings" would list it on the Mac; `[chat.qwen4]` got `pc_only = true` to keep the table above true.
+- `lai chat` streams the answer; reasoning is skipped, except when the reply has no answer at all (then the reasoning prints, with a note on stderr). Notices go to stderr, only the answer to stdout.
+- `lai chat` on the Mac with no server starts `lai serve <model>` as a child (log `~/.cache/lai/serve.log`), says so, and leaves it running (`lai stop`).
+- `lai chat` flags: `--pc`, `--local`; `--ctx`, `--port`, `--engine`, `--` error with "use lai serve".
+- `GET /lai/models` returns `{"models":[{key,kind,downloaded,loaded,engine}]}`; `uncensored` is not in it (the client maps it to `uncensored-gsq` via `pc`). The PC-hidden build `uncensored-gsq` is not a table row; `lai pull uncensored-gsq` stays valid.
+- `lai status` prints "this machine", then the PC block; the PC block's first line is now `pc:` (was `server:`).
 
 ## Problem today
 

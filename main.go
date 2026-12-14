@@ -9,18 +9,27 @@ import (
 
 const usage = `lai: local chat and image models
 
-  lai chat <model> [--ctx N] [--port N] [-- llama-server args]   serve a chat model on :15240
-  lai image [-- ComfyUI args]                                    ComfyUI on :8188 + prompt page on :8189
+use
+  lai chat <model> ["question"] [--pc | --local]     ask one question, or talk (no question: /reset, /exit)
   lai img "prompt" [--model klein|zimage --w N --h N --steps N --seed N --no-open] [--local]
-                                                                 picture: on the lai server (host.toml), or --local with lai image running
-  lai stop                                                       stop what lai started
-  lai status [--local]                                           servers, GPU limit, memory (or the lai server's state)
-  lai load <model> [--engine E] | unload                         load/unload a model on the lai server (host.toml: server)
-  lai server [--listen addr]                                     serve chat on the tailnet :15240 (the PC)
-  lai list                                                       models, downloaded or not
-  lai pull <model>                                               download and verify sha256
-  lai setup [--dry-run] [--server] [--image]                     set up this machine, idempotent (--server: Windows autostart, --image: Windows ComfyUI)
-  lai bench <model> [--local]                                    tok/s or s/image
+                                                     picture: the PC makes it (host.toml server), or --local
+manage
+  lai models                                         every model: where it runs, downloaded here / on the PC, OpenCode id (also: list)
+  lai pull <model>                                   download and verify sha256 (on this machine; on the PC run it there)
+  lai load <model> [--engine E] | unload             warm up / free the model on the PC (OpenCode pc/... loads it on its first request)
+  lai bench <model> [--local]                        tok/s or s/image
+  lai status [--local]                               this machine, then the PC: what is loaded, idle timer, free memory
+  lai stop                                           stop what lai started on this machine
+machines
+  lai serve <model> [--ctx N] [--port N] [-- llama-server args]   API server on :15240 for OpenCode local/...
+  lai image [-- ComfyUI args]                        ComfyUI on :8188 + prompt page on :8189 (Mac)
+  lai server [--listen addr]                         serve chat and pictures on the tailnet :15240 (the PC)
+  lai setup [--dry-run] [--server] [--image]         set up this machine, idempotent (--server: Windows autostart, --image: Windows ComfyUI)
+
+examples
+  lai chat cyber "explain this stack trace"          answers from the PC when cyber runs there, else from the Mac
+  lai chat uncensored --local                        a conversation with the Mac's own model
+  lai img "a lighthouse at dusk"                     picture from the PC
 `
 
 type command struct {
@@ -29,14 +38,16 @@ type command struct {
 
 var commands = map[string]command{
 	"chat":   {runChat},
+	"serve":  {runServe},
+	"models": {runModels},
 	"image":  {runImage},
 	"img":    {routed(runImg, remoteImg)},
 	"stop":   {runStop},
-	"status": {routed(runStatus, remoteStatus)},
+	"status": {runStatusBoth},
 	"load":   {remoteOnly("load", remoteLoad)},
 	"unload": {remoteOnly("unload", remoteUnload)},
 	"server": {runServer},
-	"list":   {runList},
+	"list":   {runModels},
 	"pull":   {runPull},
 	"setup":  {runSetup},
 	"bench":  {routed(runBench, remoteBench)},

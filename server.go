@@ -365,6 +365,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /lai/load", s.handleLoad)
 	mux.HandleFunc("POST /lai/unload", s.handleUnload)
 	mux.HandleFunc("GET /lai/status", s.handleStatus)
+	mux.HandleFunc("GET /lai/models", s.handleModels)
 	mux.HandleFunc("POST /lai/image", s.handleImage)
 	mux.HandleFunc("/v1/", s.handleV1)
 	return mux

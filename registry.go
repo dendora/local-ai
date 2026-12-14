@@ -55,6 +55,7 @@ type EngineCfg struct {
 // Run is a chat model resolved for one engine.
 type Run struct {
 	Key        string
+	Engine     string
 	Chat       Chat
 	Cfg        EngineCfg
 	Drafter    Drafter
@@ -186,7 +187,7 @@ func (r *Registry) Run(name, engine string) (Run, error) {
 	if !ok {
 		return Run{}, fmt.Errorf("chat model %q has no settings for engine %q (it has: %s)", name, engine, strings.Join(sortedKeys(c.Engines), ", "))
 	}
-	run := Run{Key: name, Chat: c, Cfg: cfg}
+	run := Run{Key: name, Engine: engine, Chat: c, Cfg: cfg}
 	if cfg.Drafter != "" {
 		d, ok := r.Drafters[cfg.Drafter]
 		if !ok {

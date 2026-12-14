@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 )
@@ -135,17 +134,8 @@ func remoteUnload(server string, reg *Registry, args []string) error {
 	return nil
 }
 
-func remoteStatus(server string, reg *Registry, args []string) error {
-	var st Status
-	if err := call(&http.Client{Timeout: 10 * time.Second}, "GET", server+"/lai/status", nil, &st); err != nil {
-		return err
-	}
-	printStatus(os.Stdout, server, st)
-	return nil
-}
-
 func printStatus(w io.Writer, server string, st Status) {
-	fmt.Fprintf(w, "server:       %s\nstate:        %s\n", server, st.State)
+	fmt.Fprintf(w, "pc:           %s\nstate:        %s\n", server, st.State)
 	if st.Kind == kindImage {
 		fmt.Fprintf(w, "holds the GPU: image (ComfyUI)\n")
 	} else if st.Model != "" {
