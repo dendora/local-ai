@@ -181,12 +181,24 @@ func laiOwned(p map[string]any) bool {
 	return strings.HasSuffix(n, providerSuffix) || n == oldProviderNames["local"] || n == oldProviderNames["pc"]
 }
 
-// hasUserModels: a model in the provider that lai did not write (lai's names end in "(lai chat <key>)").
-func hasUserModels(p map[string]any) bool {
+// laiModelIDs are the OpenCode ids lai writes: every chat model's opencode_id (or its key).
+func laiModelIDs(reg *Registry) map[string]bool {
+	ids := map[string]bool{}
+	for k, c := range reg.Chat {
+		ids[k] = true
+		if c.OpencodeID != "" {
+			ids[c.OpencodeID] = true
+		}
+	}
+	return ids
+}
+
+// hasUserModels: a model in the provider that lai did not write (an id that is not one of lai's).
+func hasUserModels(reg *Registry, p map[string]any) bool {
+	ids := laiModelIDs(reg)
 	models, _ := p["models"].(map[string]any)
-	for _, m := range models {
-		mm, _ := m.(map[string]any)
-		if n, _ := mm["name"].(string); !strings.Contains(n, "(lai chat ") {
+	for id := range models {
+		if !ids[id] {
 			return true
 		}
 	}
@@ -244,6 +256,11 @@ func mergeOpencode(reg *Registry, path string, hosts []ocHost, write bool) ([]st
 			if _, ok := models[id]; !ok {
 				models[id] = openCodeModel(t, k)
 				added = append(added, h.Name+"/"+id)
+			} else if m, ok := models[id].(map[string]any); ok {
+				if n, _ := m["name"].(string); strings.Contains(n, "(lai chat ") { // the old, long name lai wrote
+					m["name"] = openCodeModel(t, k)["name"]
+					added = append(added, h.Name+"/"+id+" shorter name")
+				}
 			}
 			if m, ok := models[id].(map[string]any); ok && mi.Vision && m["attachment"] == nil {
 				m["attachment"] = true // OpenCode then offers image input for this model
@@ -259,7 +276,7 @@ func mergeOpencode(reg *Registry, path string, hosts []ocHost, write bool) ([]st
 				named = named || h.Name == old
 			}
 			p, ok := provider[old].(map[string]any)
-			if ok && !named && p["name"] == oldProviderNames[old] && !hasUserModels(p) {
+			if ok && !named && p["name"] == oldProviderNames[old] && !hasUserModels(reg, p) {
 				delete(provider, old)
 				added = append(added, "removed provider "+old+" (replaced by one per host)")
 			}
@@ -277,7 +294,7 @@ func mergeOpencode(reg *Registry, path string, hosts []ocHost, write bool) ([]st
 
 func openCodeModel(c Chat, key string) map[string]any {
 	return map[string]any{
-		"name": c.Name + " (lai chat " + key + ")", "tool_call": true, "reasoning": true,
+		"name": key + " · " + c.Name, "tool_call": true, "reasoning": true, // the key first: OpenCode cuts long names
 		"limit": map[string]any{"context": c.Ctx, "output": 8192},
 	}
 }

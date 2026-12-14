@@ -571,3 +571,19 @@ func TestLaunchAgentAndSystemdUnit(t *testing.T) {
 }
 
 func errorsAs(err error, target any) bool { return errors.As(err, target) }
+
+// Old long names lai wrote ("… (lai chat cyber)") become the short "cyber · …"; a name the user chose stays.
+func TestOpencodeShortensOldLaiNames(t *testing.T) {
+	reg := testRegistry(t)
+	p := filepath.Join(t.TempDir(), "opencode.json")
+	os.WriteFile(p, []byte(`{"provider":{"mac":{"npm":"x","name":"mac (lai server)","options":{"baseURL":"http://127.0.0.1:15240/v1","timeout":1},
+	  "models":{"qwen4-cyber":{"name":"Qwen4 Cyber (lai chat cyber)"},"qwen4-uncensored":{"name":"my uncensored"}}}}}`), 0o644)
+	mergeOpencode(reg, p, ocHosts()[1:], true)
+	m := readOpencode(t, p)["mac"].Models
+	if n, _ := m["qwen4-cyber"]["name"].(string); !strings.HasPrefix(n, "cyber · ") {
+		t.Errorf("old lai name not shortened: %q", n)
+	}
+	if m["qwen4-uncensored"]["name"] != "my uncensored" {
+		t.Errorf("user's name changed: %v", m["qwen4-uncensored"]["name"])
+	}
+}
