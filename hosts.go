@@ -35,6 +35,27 @@ const (
 // localURL is where a server listens by default.
 var localURL = fmt.Sprintf("http://127.0.0.1:%d", portChat)
 
+// ownServerURL is where this machine's own server answers: host.toml's listen address when it has one
+// (a server on the tailnet or a LAN address does not answer on 127.0.0.1), else localURL.
+func ownServerURL(home string, tailnet func() (string, error)) string {
+	h, err := LoadHost(home)
+	if err != nil || h.Listen == "" {
+		return localURL
+	}
+	addr, err := listenAddr(h.Listen, tailnet)
+	if err != nil {
+		return localURL
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return localURL
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
+		host = "127.0.0.1" // 0.0.0.0 / :: listens on loopback too
+	}
+	return "http://" + net.JoinHostPort(host, port)
+}
+
 // HostEntry is one server a client can talk to.
 type HostEntry struct {
 	Name string
@@ -63,7 +84,7 @@ func parseHostURL(s string) (string, error) {
 
 // LoadHosts reads hosts.toml; no file (or no hosts in it) gives the implicit local host.
 func LoadHosts(home string) (HostSet, error) {
-	implicit := HostSet{List: []HostEntry{{localHostName, localURL}}}
+	implicit := HostSet{List: []HostEntry{{localHostName, ownServerURL(home, tailscaleIP)}}}
 	b, err := os.ReadFile(hostsPath(home))
 	if os.IsNotExist(err) {
 		return implicit, nil
