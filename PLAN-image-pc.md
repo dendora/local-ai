@@ -89,3 +89,12 @@ Everything on the Mac (`lai image`, `lai img --local`, chat on 15240), the PC ch
 1. ~~Z-Image Turbo or FLUX 2 Klein 4B~~: both, `klein` default (measured above).
 2. Should the server reload the previous chat model right after an image job (warm, but takes the card again)?
    Default here: no, the next chat request loads it.
+
+## Acceptance on the PC (2026-12-14, lai.exe from feat/image-pc + 735fd95)
+
+| Check | Result |
+|---|---|
+| 2. `lai img "a red fox in snow"` from the Mac | PNG in ~/Pictures/lai; klein 44 s cold (ComfyUI start + load), 7.4 s/image warm (`lai bench klein`); zimage 28 s after klein |
+| 3. qwen4 loaded, then `lai img` | chat unloaded, image in 29 s; next `/v1` request reloaded qwen4 in 57 s |
+| 4. chat request during a zimage job | 409 `busy with image`; the job finished (49 s, incl. the queue) |
+| 5. tailnet ports | 15242, 15241, 8188 closed from the Mac; ComfyUI listens on 127.0.0.1:15242 only |
