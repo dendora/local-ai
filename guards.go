@@ -144,7 +144,7 @@ func checkWiredAtStart(wired func() (int, error), in io.Reader, out io.Writer, i
 	if err != nil || mb >= minWiredMB {
 		return
 	}
-	fmt.Fprintf(out, "lai server: GPU memory limit is %d MB, chat models need %d: loads will be refused until it is raised.\n  run: %s   (until reboot; lai setup keeps it across reboots)\n", mb, minWiredMB, wiredLine)
+	fmt.Fprintf(out, "lai server: GPU memory limit is %d MB, chat models need %d: loads will be refused until it is raised.\n  run: %s   (until reboot; lai setup --server keeps it across reboots)\n", mb, minWiredMB, wiredLine)
 	if !interactive {
 		return
 	}

@@ -13,8 +13,8 @@
 On the machine that runs the models:
 
 ```sh
-lai setup --dry-run          # what this machine still needs; drop the flag to do it (idempotent)
-lai server                   # the daemon on 127.0.0.1:15240, in the foreground (lai setup --server: start it at boot/login)
+lai setup --server --dry-run # what this machine needs to run models; drop --dry-run to do it (idempotent)
+lai server                   # the daemon on 127.0.0.1:15240, in the foreground (lai setup --server --autostart: start it at boot/login)
 ```
 
 On any machine (the same one, or another):
@@ -59,8 +59,8 @@ Which host a command talks to: `-H <name|url>` on the command, else `LAI_HOST=<n
 
 - API: `GET /lai/models` (what this server can run: downloaded, loaded), `POST /lai/load {"model","engine"}`, `POST /lai/unload`, `GET /lai/status`, `POST /lai/pull {"model"}` (NDJSON progress), `POST /lai/image {"model","prompt","w","h","seed","steps"}` (PNG), `GET /` (a prompt page for pictures); everything under `/v1/` is the engine's OpenAI API. A `/v1` request naming a model (registry key or OpenCode id) loads it first; another model while a request is in flight gets 409, an unknown one 404, none with nothing loaded 503.
 - Listening: `127.0.0.1:15240` by default. `--listen tailscale` is this machine's tailnet IPv4, `--listen 0.0.0.0:15240` (or any address) exposes it on a LAN. Without `--listen`, `listen = "..."` in `~/.config/lai/host.toml` is used (same values), so an autostarted server can change without editing its task.
-- Autostart is opt-in: `lai setup --server [--listen ...]` writes a macOS LaunchAgent (`~/Library/LaunchAgents`) or a Linux systemd user unit, no sudo; on Windows it prints one PowerShell command to run once as admin (scheduled task, plus a firewall rule for the tailnet range when the server listens on it). `lai` never elevates itself.
-- The server's own settings are in `~/.config/lai/host.toml` (written by `lai setup`; the OS and GPU are detected):
+- Autostart is opt-in: `lai setup --server --autostart [--listen ...]` writes a macOS LaunchAgent (`~/Library/LaunchAgents`) or a Linux systemd user unit, no sudo; on Windows it prints one PowerShell command to run once as admin (scheduled task, plus a firewall rule for the tailnet range when the server listens on it). `lai` never elevates itself.
+- The server's own settings are in `~/.config/lai/host.toml` (written by `lai setup --server`; the OS and GPU are detected):
 
 ```toml
 engine = "llamacpp"   # default chat engine: llamacpp (macOS, Linux), strata (Windows), betelgeuse
@@ -76,8 +76,8 @@ There is no API key. Anyone who can reach the port can load models, fill the dis
 
 The server decides from its engine and GPU, not from a machine kind. `lai models` shows the result per host.
 
-- macOS (Metal): `lai server` warns at start when the GPU memory limit is too low and, from a terminal, offers to run the `sudo sysctl` (sudo asks for the password). llama.cpp with the flags measured on a 24 GB Mac (`--load-mode mmap --lazy-mode on ...`). A load fails with HTTP 409 and the `sudo sysctl iogpu.wired_limit_mb=19456` line while the GPU memory limit is too low (`lai setup` prepares a boot LaunchDaemon for it). Pictures: `qwen-image` through ComfyUI in `~/ComfyUI` (own `.venv`, listening on 127.0.0.1:15242).
-- Windows or Linux with NVIDIA: the engine in host.toml (`strata` is the Windows default; `lai setup --engine E` installs one on Windows, per user). Pictures (`klein`, `zimage`) through ComfyUI under `%LOCALAPPDATA%\lai` (`lai setup --image`, no admin); on Linux `lai setup` reports what to install by hand.
+- macOS (Metal): `lai server` warns at start when the GPU memory limit is too low and, from a terminal, offers to run the `sudo sysctl` (sudo asks for the password). llama.cpp with the flags measured on a 24 GB Mac (`--load-mode mmap --lazy-mode on ...`). A load fails with HTTP 409 and the `sudo sysctl iogpu.wired_limit_mb=19456` line while the GPU memory limit is too low (`lai setup --server` prepares a boot LaunchDaemon for it). Pictures: `qwen-image` through ComfyUI in `~/ComfyUI` (own `.venv`, listening on 127.0.0.1:15242).
+- Windows or Linux with NVIDIA: the engine in host.toml (`strata` is the Windows default; `lai setup --server --engine E` installs one on Windows, per user). Pictures (`klein`, `zimage`) through ComfyUI under `%LOCALAPPDATA%\lai` (`lai setup --server --image`, no admin); on Linux `lai setup --server` reports what to install by hand.
 - One GPU slot: a chat engine or ComfyUI holds the card, never both. A chat request while ComfyUI is busy gets 409 `busy with image` and the other way round; an idle holder is stopped for the other. Image jobs run one at a time.
 
 Per-model engine settings live in `models.toml` under `[chat.X.engines.<engine>]` (an entry without `engines` means llama.cpp with its old arguments); `needs_gpu = "cuda"` limits a model to CUDA servers.
@@ -106,7 +106,7 @@ No model weights are in this repo; `lai pull` downloads them from their Hugging 
 
 ## OpenCode
 
-`lai setup` writes one provider per host in hosts.toml, named after the host (`gpu-box/qwen4-cyber`), with the host's address + `/v1`, `options.timeout` 600000 ms so a first request survives a model load, and the models that host can run (so the host must be online; an offline one is skipped). Models and providers you added stay; the `local` and `pc` providers older versions wrote are replaced by the host-named ones.
+`lai setup` (on any client) writes one provider per host in hosts.toml, named after the host (`gpu-box/qwen4-cyber`), with the host's address + `/v1`, `options.timeout` 600000 ms so a first request survives a model load, and the models that host can run (so the host must be online; an offline one is skipped). Models and providers you added stay; the `local` and `pc` providers older versions wrote are replaced by the host-named ones.
 
 ## More
 

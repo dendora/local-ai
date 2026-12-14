@@ -27,9 +27,10 @@ func runSetup(reg *Registry, home string, args []string) error {
 	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
 	dry := fs.Bool("dry-run", false, "show what would be done, change nothing")
 	engineFlag := fs.String("engine", "", "chat engine to install: "+engineList()+" (default: host.toml)")
-	serverFlag := fs.Bool("server", false, "also start lai server at boot/login (macOS LaunchAgent, Windows scheduled task, Linux systemd user unit)")
-	listenFlag := fs.String("listen", "", "with --server: the server's --listen value (default: this machine only; on Windows tailscale when it is installed)")
-	imageFlag := fs.Bool("image", false, "also set up ComfyUI for pictures on a Windows/Linux server (a Mac gets it anyway)")
+	serverFlag := fs.Bool("server", false, "set this machine up to run models: engines, ComfyUI on a Mac, models to pull (without it: client only, OpenCode)")
+	autostartFlag := fs.Bool("autostart", false, "with --server: start lai server at boot/login (macOS LaunchAgent, Windows scheduled task, Linux systemd user unit)")
+	listenFlag := fs.String("listen", "", "with --autostart: the server's --listen value (default: this machine only; on Windows tailscale when it is installed)")
+	imageFlag := fs.Bool("image", false, "with --server: also set up ComfyUI for pictures on Windows/Linux (a Mac server gets it anyway)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -41,28 +42,35 @@ func runSetup(reg *Registry, home string, args []string) error {
 	if err != nil {
 		return err
 	}
-	steps, err := platformSteps(reg, home, engine)
-	if err != nil {
-		return err
+	if !*serverFlag && (*autostartFlag || *imageFlag || *listenFlag != "" || *engineFlag != "") {
+		return fmt.Errorf("--autostart, --image, --listen and --engine set up a server: add --server")
 	}
-	if *imageFlag {
-		is, err := imageSetupSteps(home)
-		if err != nil {
-			return err
-		}
-		steps = append(steps, is...)
-	}
-	// The profile keeps the machine's default engine; installing another one with --engine does not change it.
-	steps = append(steps,
-		step{"host profile (" + hostPath(home) + ")", func() bool { return exists(hostPath(home)) },
-			func() error { return host.WriteIfMissing(home) },
-			"write engine = " + host.Engine + ", gpu = " + host.GPU})
+	var steps []step
 	if *serverFlag {
-		st, err := autostartStep(home, *listenFlag)
+		ps, err := platformSteps(reg, home, engine)
 		if err != nil {
 			return err
 		}
-		steps = append(steps, st)
+		steps = ps
+		if *imageFlag {
+			is, err := imageSetupSteps(home)
+			if err != nil {
+				return err
+			}
+			steps = append(steps, is...)
+		}
+		// The profile keeps the machine's default engine; installing another one with --engine does not change it.
+		steps = append(steps,
+			step{"host profile (" + hostPath(home) + ")", func() bool { return exists(hostPath(home)) },
+				func() error { return host.WriteIfMissing(home) },
+				"write engine = " + host.Engine + ", gpu = " + host.GPU})
+		if *autostartFlag {
+			st, err := autostartStep(home, *listenFlag)
+			if err != nil {
+				return err
+			}
+			steps = append(steps, st)
+		}
 	}
 	if oc, ok := opencodeStep(reg, home); ok {
 		steps = append(steps, oc)
@@ -79,6 +87,9 @@ func runSetup(reg *Registry, home string, args []string) error {
 				return fmt.Errorf("%s: %w", s.name, err)
 			}
 		}
+	}
+	if !*serverFlag {
+		return nil
 	}
 	for _, k := range reg.todoModels(engine, host.GPU) {
 		fmt.Printf("todo  model %s: lai pull %s (with the server running)\n", k, k)
@@ -346,7 +357,7 @@ func xmlEscape(s string) string {
 	return b.String()
 }
 
-// launchAgentLabel names the macOS LaunchAgent `lai setup --server` writes.
+// launchAgentLabel names the macOS LaunchAgent `lai setup --server --autostart` writes.
 const launchAgentLabel = "local.lai-server"
 
 // launchAgentPlist is the LaunchAgent that runs `lai server` at login and keeps it running; output goes to logPath.

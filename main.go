@@ -24,7 +24,8 @@ manage
   lai version [-H host]                              this client's version and each server's (also: --version, -v)
 server (the machine that runs the models)
   lai server [--listen tailscale|addr]               the daemon on 127.0.0.1:15240 (or the tailnet / an address); no API key
-  lai setup [--dry-run] [--server] [--image] [--listen addr]       install what a server needs; --server: start it at boot/login
+  lai setup [--dry-run]                              client: OpenCode providers for the hosts
+  lai setup --server [--engine E] [--image] [--autostart [--listen addr]]   what a server needs; --autostart: start it at boot/login
 
 examples
   lai server &                                       this machine runs models; lai host add gpu-box http://192.168.1.20:15240 for another

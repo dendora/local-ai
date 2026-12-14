@@ -759,7 +759,21 @@ func TestSetupImageIsNotForAMac(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip()
 	}
-	if err := runSetup(testRegistry(t), t.TempDir(), []string{"--image", "--dry-run"}); err == nil || !strings.Contains(err.Error(), "Mac") {
+	if err := runSetup(testRegistry(t), t.TempDir(), []string{"--server", "--image", "--dry-run"}); err == nil || !strings.Contains(err.Error(), "Mac") {
 		t.Errorf("got %v", err)
+	}
+}
+
+// A client is set up for OpenCode only: no engines, no ComfyUI, no models to pull; server flags need --server.
+func TestSetupWithoutServerIsClientOnly(t *testing.T) {
+	home := t.TempDir()
+	if err := runSetup(testRegistry(t), home, []string{"--autostart"}); err == nil || !strings.Contains(err.Error(), "add --server") {
+		t.Errorf("--autostart without --server: %v", err)
+	}
+	if err := runSetup(testRegistry(t), home, []string{"--dry-run"}); err != nil {
+		t.Fatal(err)
+	}
+	if exists(hostPath(home)) || exists(filepath.Join(home, "ComfyUI")) {
+		t.Error("client setup wrote server files")
 	}
 }

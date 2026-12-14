@@ -60,7 +60,7 @@ func autostartStep(home, listen string) (step, error) {
 			fmt.Printf("     needs admin once; paste this into an elevated PowerShell:\n\n%s\n\n", cmd)
 			if listen == "" {
 				fmt.Println("     No Tailscale found, so the task starts lai server for this machine only (127.0.0.1).")
-				fmt.Println("     To serve other machines run lai setup --server --listen <addr> (e.g. 0.0.0.0:15240 on a trusted LAN; open the firewall yourself).")
+				fmt.Println("     To serve other machines run lai setup --server --autostart --listen <addr> (e.g. 0.0.0.0:15240 on a trusted LAN; open the firewall yourself).")
 			}
 			return nil
 		}, "print the admin command for the scheduled task"}, nil
