@@ -1,14 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"encoding/xml"
 	"flag"
 	"fmt"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
-	"runtime"
 	"strings"
 )
 
@@ -27,13 +27,11 @@ func runSetup(reg *Registry, home string, args []string) error {
 	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
 	dry := fs.Bool("dry-run", false, "show what would be done, change nothing")
 	engineFlag := fs.String("engine", "", "chat engine to install: "+engineList()+" (default: host.toml)")
-	serverFlag := fs.Bool("server", false, "Windows: print the admin command that starts lai server at boot")
-	imageFlag := fs.Bool("image", false, "Windows: also install ComfyUI for lai server's pictures (uv, Python, torch; several GB)")
+	serverFlag := fs.Bool("server", false, "also start lai server at boot/login (macOS LaunchAgent, Windows scheduled task, Linux systemd user unit)")
+	listenFlag := fs.String("listen", "", "with --server: the server's --listen value (default: this machine only; on Windows tailscale when it is installed)")
+	imageFlag := fs.Bool("image", false, "also set up ComfyUI for pictures on a Windows/Linux server (a Mac gets it anyway)")
 	if err := fs.Parse(args); err != nil {
 		return err
-	}
-	if *serverFlag {
-		return printServerSetup()
 	}
 	host, err := LoadHost(home)
 	if err != nil {
@@ -48,24 +46,26 @@ func runSetup(reg *Registry, home string, args []string) error {
 		return err
 	}
 	if *imageFlag {
-		if runtime.GOOS != "windows" {
-			return fmt.Errorf("--image is for the Windows PC (the Mac's ComfyUI is set up by lai setup)")
+		is, err := imageSetupSteps(home)
+		if err != nil {
+			return err
 		}
-		steps = append(steps, imageSteps(home)...)
+		steps = append(steps, is...)
 	}
-	ocPath := filepath.Join(home, opencodeIn)
 	// The profile keeps the machine's default engine; installing another one with --engine does not change it.
 	steps = append(steps,
 		step{"host profile (" + hostPath(home) + ")", func() bool { return exists(hostPath(home)) },
 			func() error { return host.WriteIfMissing(home) },
 			"write engine = " + host.Engine + ", gpu = " + host.GPU})
-	if runtime.GOOS == "darwin" { // OpenCode runs on the Mac; the PC is reached through an SSH tunnel
-		steps = append(steps, step{"OpenCode entries", func() bool { added, _ := mergeOpencode(reg, ocPath, host.Server, false); return len(added) == 0 },
-			func() error {
-				added, err := mergeOpencode(reg, ocPath, host.Server, true)
-				fmt.Println("     added:", strings.Join(added, ", "))
-				return err
-			}, "point local at :15240, add pc when host.toml has a server, add missing models in " + ocPath})
+	if *serverFlag {
+		st, err := autostartStep(home, *listenFlag)
+		if err != nil {
+			return err
+		}
+		steps = append(steps, st)
+	}
+	if oc, ok := opencodeStep(reg, home); ok {
+		steps = append(steps, oc)
 	}
 	for _, s := range steps {
 		switch {
@@ -80,10 +80,69 @@ func runSetup(reg *Registry, home string, args []string) error {
 			}
 		}
 	}
-	for _, k := range reg.todoModels(runtime.GOOS == "darwin", engine) {
-		fmt.Printf("todo  model %s: lai pull %s\n", k, k)
+	for _, k := range reg.todoModels(engine, host.GPU) {
+		fmt.Printf("todo  model %s: lai pull %s (with the server running)\n", k, k)
 	}
 	return nil
+}
+
+// todoModels lists, in registry order, the models a server with this engine and GPU can run and has not downloaded.
+func (reg *Registry) todoModels(engine, gpu string) []string {
+	var out []string
+	for _, k := range sortedKeys(reg.Chat) {
+		if reg.isVariant(k) {
+			continue
+		}
+		if run, err := reg.serverRun(k, engine, gpu); err == nil {
+			if have, total := countFiles(run.files()); have < total {
+				out = append(out, k)
+			}
+		}
+	}
+	for _, k := range sortedKeys(reg.Image) {
+		if im := reg.Image[k]; im.imageRunnable(gpu) {
+			var paths []string
+			for _, f := range im.Files {
+				paths = append(paths, im.filePath(f))
+			}
+			if have, total := countFiles(paths); have < total {
+				out = append(out, k)
+			}
+		}
+	}
+	return out
+}
+
+// opencodeStep writes one OpenCode provider per host in hosts.toml; it applies where OpenCode is in use.
+func opencodeStep(reg *Registry, home string) (step, bool) {
+	ocPath := filepath.Join(home, opencodeIn)
+	if !exists(filepath.Dir(ocPath)) && !have("opencode") {
+		return step{}, false
+	}
+	set, err := LoadHosts(home)
+	if err != nil {
+		return step{name: "OpenCode entries", done: func() bool { return false }, do: func() error { return err }, todo: err.Error()}, true
+	}
+	var cache []ocHost
+	hosts := func() []ocHost { // asked once, and only when the step is looked at
+		if cache == nil {
+			for _, r := range fetchAll(set.List) {
+				cache = append(cache, ocHost{r.Host, r.Models, r.Err == nil})
+			}
+		}
+		return cache
+	}
+	return step{"OpenCode entries", func() bool { added, _ := mergeOpencode(reg, ocPath, hosts(), false); return len(added) == 0 },
+		func() error {
+			added, err := mergeOpencode(reg, ocPath, hosts(), true)
+			fmt.Println("     added:", strings.Join(added, ", "))
+			for _, h := range hosts() {
+				if !h.Online {
+					fmt.Printf("     %s: offline, its models are not added (run lai setup again when it is up)\n", h.Name)
+				}
+			}
+			return err
+		}, "one provider per host in " + hostsPath(home) + ", with the models it can run, in " + ocPath}, true
 }
 
 func have(bin string) bool { _, err := exec.LookPath(bin); return err == nil }
@@ -104,12 +163,43 @@ func sh(dir, name string, args ...string) error {
 // openCodeTimeout lets a first request survive a model auto-load on the server (ms).
 const openCodeTimeout = 600000
 
-// mergeOpencode keeps everything in opencode.json and adds what is missing: the local provider on
-// 127.0.0.1:15240 (the old :8080 address is moved, other addresses stay), the registry's models with an
-// OpenCode id, and, when server is set, a pc provider with the models that run on the PC
-// (engine settings besides llamacpp, or a pc build: uncensored is pc/qwen4-uncensored; an existing
-// pc/qwen4-uncensored-gsq entry stays). Both get options.timeout. It writes only when write is true and something changed.
-func mergeOpencode(reg *Registry, path, server string, write bool) ([]string, error) {
+// ocHost is a host as OpenCode setup sees it: its models when it answered.
+type ocHost struct {
+	HostEntry
+	Models map[string]ModelInfo
+	Online bool
+}
+
+// Providers lai wrote before hosts.toml (one for this Mac, one for "the PC") carry these names.
+var oldProviderNames = map[string]string{"local": "Local (llama.cpp)", "pc": "PC (lai server)"}
+
+const providerSuffix = " (lai server)"
+
+// laiOwned: a provider lai wrote (its display name says so); its address follows hosts.toml.
+func laiOwned(p map[string]any) bool {
+	n, _ := p["name"].(string)
+	return strings.HasSuffix(n, providerSuffix) || n == oldProviderNames["local"] || n == oldProviderNames["pc"]
+}
+
+// hasUserModels: a model in the provider that lai did not write (lai's names end in "(lai chat <key>)").
+func hasUserModels(p map[string]any) bool {
+	models, _ := p["models"].(map[string]any)
+	for _, m := range models {
+		mm, _ := m.(map[string]any)
+		if n, _ := mm["name"].(string); !strings.Contains(n, "(lai chat ") {
+			return true
+		}
+	}
+	return false
+}
+
+// mergeOpencode keeps everything in opencode.json and adds what is missing: one provider per host that answered,
+// named after the host (baseURL = its address + /v1, options.timeout), with the chat models that host can run
+// under their OpenCode ids (a model that has a picture reader on that host gets image input). A provider that
+// exists keeps the user's changes; a lai-written one follows the host's address. The providers lai wrote before
+// hosts.toml ("local", "pc") are removed once no host carries that name and they hold no models of the user's.
+// It writes only when write is true and something changed.
+func mergeOpencode(reg *Registry, path string, hosts []ocHost, write bool) ([]string, error) {
 	cfg := map[string]any{"$schema": "https://opencode.ai/config.json"}
 	if b, err := os.ReadFile(path); err == nil {
 		if err := json.Unmarshal(b, &cfg); err != nil {
@@ -118,71 +208,60 @@ func mergeOpencode(reg *Registry, path, server string, write bool) ([]string, er
 	}
 	var added []string
 	provider := sub(cfg, "provider")
-	local := sub(provider, "local")
-	localURL := fmt.Sprintf("http://127.0.0.1:%d/v1", portChat)
-	if _, ok := local["npm"]; !ok {
-		local["npm"] = "@ai-sdk/openai-compatible"
-		local["name"] = "Local (llama.cpp)"
-		added = append(added, "provider local")
-	}
-	opts := sub(local, "options")
-	if u, ok := opts["baseURL"].(string); !ok || u == "" || u == "http://127.0.0.1:8080/v1" {
-		if u != localURL {
-			opts["baseURL"] = localURL
-			added = append(added, "local baseURL "+localURL)
-		}
-	}
-	if _, ok := opts["timeout"]; !ok {
-		opts["timeout"] = openCodeTimeout
-		added = append(added, "local timeout")
-	}
-	models := sub(local, "models")
-	for _, k := range sortedKeys(reg.Chat) {
-		c := reg.Chat[k]
-		if _, ok := models[c.OpencodeID]; ok || c.OpencodeID == "" {
+	anyOnline := false
+	for _, h := range hosts {
+		if !h.Online {
 			continue
 		}
-		if !reg.runsOnMac(k) { // the Mac runs llama.cpp; a Strata-only model is the PC's
-			continue
+		anyOnline = true
+		p := sub(provider, h.Name)
+		want := h.URL + "/v1"
+		if _, ok := p["npm"]; !ok {
+			p["npm"] = "@ai-sdk/openai-compatible"
+			p["name"] = h.Name + providerSuffix
+			added = append(added, "provider "+h.Name)
 		}
-		models[c.OpencodeID] = openCodeModel(c, k)
-		added = append(added, c.OpencodeID)
-	}
-	if server != "" {
-		pc := sub(provider, "pc")
-		if _, ok := pc["npm"]; !ok {
-			pc["npm"] = "@ai-sdk/openai-compatible"
-			pc["name"] = "PC (lai server)"
-			added = append(added, "provider pc")
+		opts := sub(p, "options")
+		if u, ok := opts["baseURL"].(string); !ok || u == "" || (u != want && laiOwned(p)) {
+			opts["baseURL"] = want
+			added = append(added, h.Name+" baseURL "+want)
 		}
-		popts := sub(pc, "options")
-		if _, ok := popts["baseURL"]; !ok {
-			popts["baseURL"] = server + "/v1"
-			added = append(added, "pc baseURL "+server+"/v1")
+		if _, ok := opts["timeout"]; !ok {
+			opts["timeout"] = openCodeTimeout
+			added = append(added, h.Name+" timeout")
 		}
-		if _, ok := popts["timeout"]; !ok {
-			popts["timeout"] = openCodeTimeout
-			added = append(added, "pc timeout")
-		}
-		pcModels := sub(pc, "models")
+		models := sub(p, "models")
 		for _, k := range sortedKeys(reg.Chat) {
-			c := reg.Chat[k]
-			if !reg.runsOnPC(k) || reg.pcTarget(k) { // a PC build named by another model is listed under that name
+			mi, ok := h.Models[k]
+			if !ok || mi.Kind != kindChat {
 				continue
 			}
-			id := c.OpencodeID
+			id := reg.Chat[k].OpencodeID
 			if id == "" {
 				id = k
 			}
-			t := reg.Chat[reg.pcKey(k)] // the build the PC runs: its name, context and picture reader
-			if _, ok := pcModels[id]; !ok {
-				pcModels[id] = openCodeModel(t, k)
-				added = append(added, "pc/"+id)
+			t := reg.Chat[reg.variantKey(k, mi.Engine)] // the build that host runs: its name and context
+			if _, ok := models[id]; !ok {
+				models[id] = openCodeModel(t, k)
+				added = append(added, h.Name+"/"+id)
 			}
-			if m, ok := pcModels[id].(map[string]any); ok && t.Engines["strata"].Vision && m["attachment"] == nil {
+			if m, ok := models[id].(map[string]any); ok && mi.Vision && m["attachment"] == nil {
 				m["attachment"] = true // OpenCode then offers image input for this model
 				m["modalities"] = map[string]any{"input": []any{"text", "image"}, "output": []any{"text"}}
-				added = append(added, "pc/"+id+" images")
+				added = append(added, h.Name+"/"+id+" images")
+			}
+		}
+	}
+	if anyOnline {
+		for _, old := range []string{"local", "pc"} {
+			named := false
+			for _, h := range hosts {
+				named = named || h.Name == old
+			}
+			p, ok := provider[old].(map[string]any)
+			if ok && !named && p["name"] == oldProviderNames[old] && !hasUserModels(p) {
+				delete(provider, old)
+				added = append(added, "removed provider "+old+" (replaced by one per host)")
 			}
 		}
 	}
@@ -214,34 +293,78 @@ func sub(m map[string]any, key string) map[string]any {
 }
 
 // serverAdminCommand is the one PowerShell line (run as administrator, once) that registers the boot task
-// for `lai server` and opens TCP 15240 to the tailnet only. exe is the full path of lai.exe.
-func serverAdminCommand(user, exe string) string {
+// for `lai server`, with --listen when given, and, for a tailnet listener, opens TCP 15240 to the tailnet only.
+// exe is the full path of lai.exe.
+func serverAdminCommand(user, exe, listen string) string {
 	q := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
-	return strings.Join([]string{
-		"$a = New-ScheduledTaskAction -Execute " + q(exe) + " -Argument 'server'",
+	arg := "server"
+	if listen != "" {
+		arg += " --listen " + listen
+	}
+	parts := []string{
+		"$a = New-ScheduledTaskAction -Execute " + q(exe) + " -Argument " + q(arg),
 		"$t = New-ScheduledTaskTrigger -AtStartup",
 		"$p = New-ScheduledTaskPrincipal -UserId " + q(user) + " -LogonType S4U",
 		"$s = New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Seconds 0) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries",
 		"Register-ScheduledTask -TaskName 'lai server' -Action $a -Trigger $t -Principal $p -Settings $s -Force",
-		"Remove-NetFirewallRule -DisplayName 'lai server' -ErrorAction SilentlyContinue",
-		fmt.Sprintf("New-NetFirewallRule -DisplayName 'lai server' -Direction Inbound -Action Allow -Protocol TCP -LocalPort %d -RemoteAddress 100.64.0.0/10 -Profile Any", portChat),
-		"Start-ScheduledTask -TaskName 'lai server'",
-	}, "; ")
+	}
+	if listen == "tailscale" {
+		parts = append(parts,
+			"Remove-NetFirewallRule -DisplayName 'lai server' -ErrorAction SilentlyContinue",
+			fmt.Sprintf("New-NetFirewallRule -DisplayName 'lai server' -Direction Inbound -Action Allow -Protocol TCP -LocalPort %d -RemoteAddress 100.64.0.0/10 -Profile Any", portChat))
+	}
+	return strings.Join(append(parts, "Start-ScheduledTask -TaskName 'lai server'"), "; ")
 }
 
-// printServerSetup prints the admin command; lai itself never elevates.
-func printServerSetup() error {
-	if runtime.GOOS != "windows" {
-		return fmt.Errorf("--server is for the Windows PC")
+func serverArgs(listen string) []string {
+	if listen == "" {
+		return []string{"server"}
 	}
-	u, err := user.Current()
-	if err != nil {
-		return err
+	return []string{"server", "--listen", listen}
+}
+
+func xmlEscape(s string) string {
+	var b bytes.Buffer
+	xml.EscapeText(&b, []byte(s))
+	return b.String()
+}
+
+// launchAgentLabel names the macOS LaunchAgent `lai setup --server` writes.
+const launchAgentLabel = "local.lai-server"
+
+// launchAgentPlist is the LaunchAgent that runs `lai server` at login and keeps it running; output goes to logPath.
+func launchAgentPlist(exe, listen, logPath string) string {
+	var args strings.Builder
+	for _, a := range append([]string{exe}, serverArgs(listen)...) {
+		args.WriteString("<string>" + xmlEscape(a) + "</string>")
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		return err
+	return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>` + launchAgentLabel + `</string>
+  <key>ProgramArguments</key>
+  <array>` + args.String() + `</array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>` + xmlEscape(logPath) + `</string>
+  <key>StandardErrorPath</key><string>` + xmlEscape(logPath) + `</string>
+</dict>
+</plist>
+`
+}
+
+// systemdUnit is the user unit that runs `lai server` and restarts it when it fails.
+func systemdUnit(exe, listen string) string {
+	quote := func(s string) string {
+		if strings.ContainsAny(s, " \t\"'\\") {
+			return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
+		}
+		return s
 	}
-	fmt.Printf("needs admin once; paste this into an elevated PowerShell:\n\n%s\n", serverAdminCommand(u.Username, exe))
-	return nil
+	var parts []string
+	for _, a := range append([]string{exe}, serverArgs(listen)...) {
+		parts = append(parts, quote(a))
+	}
+	return "[Unit]\nDescription=lai server\n\n[Service]\nExecStart=" + strings.Join(parts, " ") + "\nRestart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n"
 }

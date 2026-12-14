@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 )
 
@@ -30,6 +31,39 @@ func platformSteps(reg *Registry, home, engine string) ([]step, error) {
 		do = func() error { return installBetelgeuse(filepath.Join(root, "betelgeuse"), cache) }
 	}
 	return []step{{"engine " + engine, func() bool { return eng.Available() == nil }, do, "install " + engine + " into " + root}}, nil
+}
+
+// imageSetupSteps installs ComfyUI for pictures (uv, Python, torch; no admin).
+func imageSetupSteps(home string) ([]step, error) { return imageSteps(home), nil }
+
+// autostartStep is the scheduled task that starts lai server at boot. Registering it needs admin, so lai prints
+// the one elevated PowerShell command and never elevates itself. With Tailscale installed the server listens on
+// the tailnet (and the command opens the firewall for it); without, on this machine only, and a note says how to change that.
+func autostartStep(home, listen string) (step, error) {
+	if listen == "" {
+		if _, err := tailscaleBin(); err == nil {
+			listen = "tailscale"
+		}
+	}
+	u, err := user.Current()
+	if err != nil {
+		return step{}, err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return step{}, err
+	}
+	cmd := serverAdminCommand(u.Username, exe, listen)
+	return step{"lai server at boot (scheduled task)",
+		func() bool { return exec.Command("schtasks", "/Query", "/TN", "lai server").Run() == nil },
+		func() error {
+			fmt.Printf("     needs admin once; paste this into an elevated PowerShell:\n\n%s\n\n", cmd)
+			if listen == "" {
+				fmt.Println("     No Tailscale found, so the task starts lai server for this machine only (127.0.0.1).")
+				fmt.Println("     To serve other machines run lai setup --server --listen <addr> (e.g. 0.0.0.0:15240 on a trusted LAN; open the firewall yourself).")
+			}
+			return nil
+		}, "print the admin command for the scheduled task"}, nil
 }
 
 func installStrata(cache string) error {

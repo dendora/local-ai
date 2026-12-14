@@ -61,6 +61,37 @@ func platformSteps(reg *Registry, home, engine string) ([]step, error) {
 	}, nil
 }
 
+// imageSetupSteps: a Mac's ComfyUI is part of the plain setup steps above.
+func imageSetupSteps(home string) ([]step, error) {
+	return nil, fmt.Errorf("--image is for Windows and Linux servers: a Mac gets ComfyUI from lai setup itself")
+}
+
+// autostartStep writes the LaunchAgent that starts lai server at login (user level, no sudo) and loads it.
+func autostartStep(home, listen string) (step, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return step{}, err
+	}
+	plist := filepath.Join(home, "Library", "LaunchAgents", launchAgentLabel+".plist")
+	want := launchAgentPlist(exe, listen, filepath.Join(home, ".cache", "lai", "server.log"))
+	target := fmt.Sprintf("gui/%d", os.Getuid())
+	return step{"lai server at login (LaunchAgent " + plist + ")",
+		func() bool { b, err := os.ReadFile(plist); return err == nil && string(b) == want },
+		func() error {
+			if err := os.MkdirAll(filepath.Dir(plist), 0o755); err != nil {
+				return err
+			}
+			if err := os.MkdirAll(filepath.Join(home, ".cache", "lai"), 0o755); err != nil {
+				return err
+			}
+			if err := os.WriteFile(plist, []byte(want), 0o644); err != nil {
+				return err
+			}
+			exec.Command("launchctl", "bootout", target+"/"+launchAgentLabel).Run() // a changed plist replaces the loaded one
+			return sh("", "launchctl", "bootstrap", target, plist)
+		}, "write " + plist + " and load it with launchctl (no sudo)"}, nil
+}
+
 func llamaHasLazyMode() bool {
 	out, err := exec.Command("llama-server", "--help").CombinedOutput()
 	return err == nil && strings.Contains(string(out), "--lazy-mode")
