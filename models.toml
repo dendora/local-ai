@@ -26,9 +26,9 @@ files = [
 ctx = 32768
 drafter = "mtp-q4"
 opencode_id = "qwen4-uncensored"
-pc = "uncensored-gsq"   # on a lai server this name runs the GSQ-RCO build below
+variants = { strata = "uncensored-gsq" }   # on a server running Strata this name runs the GSQ-RCO build below
 
-# Uncensored for the PC: Abiray's OpenUncensored edit baked into ISTA-DASLab's GSQ-RCO layout, so Strata runs it.
+# Uncensored for Strata: Abiray's OpenUncensored edit baked into ISTA-DASLab's GSQ-RCO layout, so Strata runs it.
 # Shard 2 (the n-gram table) is the same bytes as Cyber's: lai pull hardlinks it when Cyber is already there.
 [chat.uncensored-gsq]
 name = "Qwen4 35B A3B Uncensored (GSQ-RCO IQ3_XXS)"
@@ -51,7 +51,7 @@ dir = "~/models/qwen4-uncensored"
 file = { url = "https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF/resolve/81a0b3d826fcfb27cdc3a04ee91df94218a451d7/mtp-Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf", sha256 = "81a51bab19ea053589b42350408b6b0d8248fb49ee410c2f8d028791db90a780" }
 args = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "2"]
 
-# Qwen4 on an NVIDIA PC (RTX 4060 8 GB measured, see PLAN-engines.md). Run settings per engine.
+# Qwen4 on an NVIDIA GPU (RTX 4060 8 GB measured, see PLAN-engines.md). Run settings per engine.
 [chat.qwen4]
 name = "Qwen4 35B A3B (UD-IQ4_XS)"
 dir = "~/models/qwen4"
@@ -61,7 +61,7 @@ files = [
   # Strata's picture reader: it looks for this exact file (name, size, sha256) beside the model
   { url = "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/mmproj-BF16.gguf", sha256 = "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e" }, # 902822144 bytes
 ]
-pc_only = true   # the Mac does not run it (the llamacpp entry below is for the PC's `--engine llamacpp`)
+needs_gpu = "cuda"   # servers with another GPU (a Mac) do not run it; the llamacpp entry below is for `lai load --engine llamacpp` on a CUDA server
 ctx = 65536   # Strata on the RTX 4060: 34K-token prompt 1906 tok/s prefill, 58 tok/s gen
 
 [chat.qwen4.engines.strata]
@@ -83,7 +83,8 @@ args = ["--spec-type", "draft-dflash2", "-ngld", "99", "-ctkd", "bf16", "-ctvd",
 
 [image.qwen-image]
 name = "Qwen-Image 2.1 Uncensored Omni (Q4_K_M, 4-step Turbo)"
-home = "~/ComfyUI"            # files go to <home>/models/<dest>, images to <home>/output
+home = "~/ComfyUI"            # a Mac server's ComfyUI: files go to <home>/models/<dest>, images to <home>/output
+workflow = "qwen-image"
 files = [
   { url = "https://huggingface.co/chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized/resolve/79d823a994650dd1d9ba3222f2950a4cc088570a/qwen-image-2.1-step90000-Q4_K_M.gguf", dest = "diffusion_models/qwen-image-2.1-uncensored-omni-Q4_K_M.gguf", sha256 = "05be65dea694885d0e81e783b172e68cf8d6a36a1143f778138df31f0cc81c3d" },
   { url = "https://huggingface.co/chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized/resolve/79d823a994650dd1d9ba3222f2950a4cc088570a/chatrlabs-omni-turbo-4step-fp32.safetensors", dest = "loras/chatrlabs-omni-turbo-4step-fp32.safetensors", sha256 = "9d46f2cfcf01d6980017b72e2ea11ab6ca937cd9495cb9185665e352fba543fc" },
@@ -92,7 +93,7 @@ files = [
 ]
 defaults = { w = 768, h = 768, steps = 4 }
 
-# Pictures on the PC (RTX 4060 8 GB), made by lai server through ComfyUI; measured in PLAN-image-pc.md.
+# Pictures on an NVIDIA GPU (RTX 4060 8 GB), made by lai server through ComfyUI; measured in PLAN-image-pc.md.
 # Both share the text encoder file (same sha256): lai pull links it instead of downloading twice.
 [image.klein]
 name = "FLUX 2 Klein 4B (Q8_0 GGUF, 4 steps)"
