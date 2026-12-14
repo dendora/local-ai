@@ -1,6 +1,14 @@
 # Plan: lai updates itself, on the client and on servers (no ssh)
 
-Status: draft for review.
+Status: implemented on `feat/update`.
+
+Deviations: the workflow builds with `-trimpath -s -w` and publishes with `gh release create`; actions are pinned to
+commit SHAs. systemd `Restart=always` (was on-failure); plist and unit set `LAI_SUPERVISED=1`. A server started by an
+update has `LAI_RESTARTED=1` and retries binding its listen port for 30 s. `--check -H host` compares the host's
+reported version with the latest release. `lai version` shows `(latest: vX)` also for dev builds. The endpoint also
+answers 409 while a pull runs, and 400 for a dev build without `force`. An existing LaunchAgent or systemd unit
+(written before this) lacks `LAI_SUPERVISED=1`: run `lai setup --server --autostart` once before the first
+`lai update -H` of that server, else launchd/systemd would also restart the process the old server detached.
 
 ## Releases (GitHub Actions, the repo is public)
 

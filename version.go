@@ -75,14 +75,37 @@ func runVersion(reg *Registry, home string, args []string) error {
 	} else if ok {
 		hosts = []HostEntry{one}
 	}
-	printVersions(os.Stdout, hosts, &http.Client{Timeout: 5 * time.Second})
+	printVersions(os.Stdout, hosts, &http.Client{Timeout: 5 * time.Second}, latestRelease2s(releaseAPI))
 	return nil
 }
 
-func printVersions(w io.Writer, hosts []HostEntry, c *http.Client) {
+// latestRelease2s is the newest release's tag, "" when it cannot be had within 2 s (offline, rate limit: silent).
+func latestRelease2s(api string) string {
+	u := &updater{api: api, client: &http.Client{Timeout: 2 * time.Second}}
+	tag, _ := u.latestTag()
+	return tag
+}
+
+// newerThan: latest is a release that this version is not on (a dev build cannot be compared: always shown).
+func newerThan(latest, me string) bool {
+	if latest == "" {
+		return false
+	}
+	if c, ok := compareVersions(me, latest); ok {
+		return c < 0
+	}
+	return true
+}
+
+// printVersions: latest is the newest release's tag ("" when unknown).
+func printVersions(w io.Writer, hosts []HostEntry, c *http.Client, latest string) {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	me := laiVersion()
-	fmt.Fprintf(tw, "client\t%s\t%s/%s\n", me, runtime.GOOS, runtime.GOARCH)
+	shown := me
+	if newerThan(latest, me) {
+		shown += " (latest: " + latest + ")"
+	}
+	fmt.Fprintf(tw, "client\t%s\t%s/%s\n", shown, runtime.GOOS, runtime.GOARCH)
 	for _, h := range hosts {
 		var st Status
 		switch err := call(c, "GET", h.URL+"/lai/status", nil, &st); {

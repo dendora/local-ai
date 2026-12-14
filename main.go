@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"runtime"
 )
 
 const usage = `lai: run chat and image models on your own machines
@@ -22,6 +23,7 @@ manage
   lai bench <model> [-H host]                        tok/s or s/image
   lai host ls | add <name> <url> | rm <name> | use <name>          the servers this machine talks to (hosts.toml)
   lai version [-H host]                              this client's version and each server's (also: --version, -v)
+  lai update [--check] [--to vX.Y.Z] [--force] [-H host | --all]   replace lai with the latest release (a host updates itself and restarts)
 server (the machine that runs the models)
   lai server [--listen tailscale|addr]               the daemon on 127.0.0.1:15240 (or the tailnet / an address); no API key
   lai setup [--dry-run]                              client: OpenCode providers for the hosts
@@ -50,6 +52,7 @@ var commands = map[string]command{
 	"server":  {runServer},
 	"setup":   {runSetup},
 	"version": {runVersion},
+	"update":  {runUpdate},
 }
 
 func main() {
@@ -63,6 +66,9 @@ func main() {
 	cmd, ok := commands[os.Args[1]]
 	if !ok {
 		fail(fmt.Errorf("unknown command %q\n\n%s", os.Args[1], usage))
+	}
+	if exe, err := os.Executable(); err == nil && runtime.GOOS == "windows" {
+		cleanStaleOld(exe) // the lai.exe.old an update left behind
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {

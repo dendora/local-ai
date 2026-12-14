@@ -40,7 +40,7 @@ func TestPrintVersionsClientAndServers(t *testing.T) {
 	}))
 	defer other.Close()
 	var b bytes.Buffer
-	printVersions(&b, []HostEntry{{Name: "same", URL: srv.URL}, {Name: "old", URL: old.URL}, {Name: "other", URL: other.URL}, {Name: "gone", URL: "http://127.0.0.1:1"}}, srv.Client())
+	printVersions(&b, []HostEntry{{Name: "same", URL: srv.URL}, {Name: "old", URL: old.URL}, {Name: "other", URL: other.URL}, {Name: "gone", URL: "http://127.0.0.1:1"}}, srv.Client(), "")
 	out := b.String()
 	for _, want := range []string{"client  " + laiVersion(), "older than lai version", "v0.0.1", "(differs from this client)", "offline"} {
 		if !strings.Contains(out, want) {

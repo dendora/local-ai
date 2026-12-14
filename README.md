@@ -4,9 +4,31 @@
 
 ## Requirements
 
-- Client: any machine with the `lai` binary (Go 1.27+ to build it: `make install` puts it in `~/.local/bin`).
+- Client: any machine with the `lai` binary: a release download (below) or, with Go 1.27+, `make install` (puts it in `~/.local/bin`).
 - Server: a Mac with Apple Silicon and 24 GB or more (flags and limits are tuned for 24 GB), or a Windows or Linux machine with an NVIDIA card. Disk: about 39 GB (cyber), 29 GB (uncensored), 32 GB (qwen4), 12 GB (qwen-image), 25 GB (klein, zimage).
 - macOS server: Homebrew, git and [uv](https://github.com/astral-sh/uv). Windows server: nothing, `lai setup` installs per user, no admin. Linux server: you install the engine and ComfyUI yourself, `lai setup` tells you what is missing.
+
+## Install
+
+Download the binary for your OS from the [latest release](https://github.com/dendora/local-ai/releases/latest) (`lai_darwin_arm64`, `lai_darwin_amd64`, `lai_linux_amd64`, `lai_linux_arm64`, `lai_windows_amd64.exe`) and check it against `checksums.txt`:
+
+```sh
+curl -fLo lai https://github.com/dendora/local-ai/releases/latest/download/lai_darwin_arm64   # your OS and arch
+chmod +x lai && mv lai ~/.local/bin/
+lai version
+```
+
+### Update
+
+```sh
+lai update --check           # this client: current -> latest, nothing installed
+lai update                   # replace this binary with the latest release (sha256 checked against checksums.txt)
+lai update -H gpu-box        # the server updates itself and restarts; prints gpu-box: v0.1.0 → v0.2.0 once it is back
+lai update --all             # this client, then every host, one line each
+lai update --to v0.1.0       # a specific release, also an older one
+```
+
+A build from source (no release version) is replaced only with `--force`. A server refuses (409) while a request, picture, load or download is running: retry later. After the swap it unloads the model, stops ComfyUI and restarts: under the LaunchAgent or systemd unit `lai setup --server --autostart` writes (`LAI_SUPERVISED=1`) it exits with code 75 and the supervisor starts the new binary; otherwise (Windows scheduled task, by hand) it starts the new binary itself, detached, with the same arguments. A server older than this feature has no `/lai/update`: install the new binary there once by hand. A Mac or Linux server set up before this needs `lai setup --server --autostart` once (rewrites the LaunchAgent/unit with `LAI_SUPERVISED=1`) before its first `lai update -H`.
 
 ## Quick start
 
@@ -57,7 +79,7 @@ Which host a command talks to: `-H <name|url>` on the command, else `LAI_HOST=<n
 
 `lai server [--listen tailscale|addr]` is the same binary and API on every OS: it holds no GPU memory until asked, loads a model when a request names it, runs the engine on 127.0.0.1:15241 and unloads after `idle_minutes` (default 20) without a request. It keeps the machine awake while a model is loaded (caffeinate, SetThreadExecutionState, systemd-inhibit).
 
-- API: `GET /lai/models` (what this server can run: downloaded, loaded), `POST /lai/load {"model","engine"}`, `POST /lai/unload`, `GET /lai/status`, `POST /lai/pull {"model"}` (NDJSON progress), `POST /lai/image {"model","prompt","w","h","seed","steps"}` (PNG), `GET /` (a prompt page for pictures); everything under `/v1/` is the engine's OpenAI API. A `/v1` request naming a model (registry key or OpenCode id) loads it first; another model while a request is in flight gets 409, an unknown one 404, none with nothing loaded 503.
+- API: `GET /lai/models` (what this server can run: downloaded, loaded), `POST /lai/load {"model","engine"}`, `POST /lai/unload`, `GET /lai/status`, `POST /lai/pull {"model"}` (NDJSON progress), `POST /lai/update {"to","force"}` (replace this binary with a release, then restart; 409 while busy), `POST /lai/image {"model","prompt","w","h","seed","steps"}` (PNG), `GET /` (a prompt page for pictures); everything under `/v1/` is the engine's OpenAI API. A `/v1` request naming a model (registry key or OpenCode id) loads it first; another model while a request is in flight gets 409, an unknown one 404, none with nothing loaded 503.
 - Listening: `127.0.0.1:15240` by default. `--listen tailscale` is this machine's tailnet IPv4, `--listen 0.0.0.0:15240` (or any address) exposes it on a LAN. Without `--listen`, `listen = "..."` in `~/.config/lai/host.toml` is used (same values), so an autostarted server can change without editing its task.
 - Autostart is opt-in: `lai setup --server --autostart [--listen ...]` writes a macOS LaunchAgent (`~/Library/LaunchAgents`) or a Linux systemd user unit, no sudo; on Windows it prints one PowerShell command to run once as admin (scheduled task, plus a firewall rule for the tailnet range when the server listens on it). `lai` never elevates itself.
 - The server's own settings are in `~/.config/lai/host.toml` (written by `lai setup --server`; the OS and GPU are detected):
