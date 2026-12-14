@@ -9,10 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
-	"time"
 )
 
 // message is one turn of a conversation, as the OpenAI chat API wants it.
@@ -21,119 +18,40 @@ type message struct {
 	Content string `json:"content"`
 }
 
-// chatRoute decides where `lai chat` talks to: the server URL, or "" for this machine.
-// A model that runs on the PC goes there when host.toml has a server (--local forces this machine, --pc the PC).
-func chatRoute(reg *Registry, host Host, key string, pc, local bool) (string, error) {
-	if _, ok := reg.Chat[key]; !ok {
-		if _, img := reg.Image[key]; img {
-			return "", fmt.Errorf("%s is an image model: lai img \"prompt\" --model %s", key, key)
-		}
-		_, err := reg.Run(key, "")
-		return "", err
-	}
-	switch {
-	case pc && local:
-		return "", fmt.Errorf("--pc and --local exclude each other")
-	case local:
-		return "", nil
-	case pc:
-		if host.Server == "" {
-			return "", fmt.Errorf("--pc needs a lai server: set server = \"http://host:%d\" in host.toml", portChat)
-		}
-		if !reg.runsOnPC(key) {
-			return "", fmt.Errorf("%s has no PC settings (it runs on this machine: lai chat %s)", key, key)
-		}
-		return host.Server, nil
-	case host.Server != "" && reg.runsOnPC(key):
-		return host.Server, nil
-	case !reg.runsOnMac(key):
-		return "", fmt.Errorf("%s runs on the PC: set server = \"http://host:%d\" in host.toml (or --local to try it here)", key, portChat)
-	}
-	return "", nil
-}
-
-// runChat is `lai chat <model> ["question"]`: one answer, or a REPL without a question.
+// runChat is `lai chat <model> ["question"] [-H host]`: one answer, or a REPL without a question.
+// The host is the one that has the model (see pickHost).
 func runChat(reg *Registry, home string, args []string) error {
-	for _, a := range args {
-		name := strings.TrimLeft(a, "-")
-		if a == "--" || (strings.HasPrefix(a, "-") && (name == "ctx" || name == "port" || name == "engine" ||
-			strings.HasPrefix(name, "ctx=") || strings.HasPrefix(name, "port=") || strings.HasPrefix(name, "engine="))) {
-			return fmt.Errorf("lai chat talks to a model and takes no server flags (--ctx, --port, --engine, -- args): use lai serve <model> ...")
-		}
-	}
 	fs := flag.NewFlagSet("chat", flag.ContinueOnError)
-	pc := fs.Bool("pc", false, "talk to the PC (lai server in host.toml)")
-	local := fs.Bool("local", false, "talk to a server on this machine")
+	h := hostFlag(fs)
 	pos, err := parseMixed(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(pos) == 0 {
-		return fmt.Errorf(`usage: lai chat <model> ["question"] [--pc | --local]   (no question: a conversation; /reset, /exit)`)
+		return fmt.Errorf(`usage: lai chat <model> ["question"] [-H host]   (no question: a conversation; /reset, /exit)`)
 	}
-	key, question := pos[0], strings.TrimSpace(strings.Join(pos[1:], " "))
-	host, err := LoadHost(home)
+	key, err := chatModel(reg, pos[0])
 	if err != nil {
 		return err
 	}
-	server, err := chatRoute(reg, host, key, *pc, *local)
+	question := strings.TrimSpace(strings.Join(pos[1:], " "))
+	host, err := modelHost(home, *h, key, kindChat)
 	if err != nil {
 		return err
 	}
-	base := server
-	if server == "" {
-		base = fmt.Sprintf("http://127.0.0.1:%d", portChat)
-		if err := ensureLocalServer(reg, home, key, os.Stderr); err != nil {
-			return err
-		}
-	}
-	c := &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: loadTimeout}} // a cold PC load waits for the first byte
+	c := &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: loadTimeout}} // a cold load waits for the first byte
 	if question != "" {
-		_, err := streamChat(c, base, key, []message{{"user", question}}, os.Stdout, os.Stderr)
-		return err
+		_, err := streamChat(c, host.URL, key, []message{{"user", question}}, os.Stdout, os.Stderr)
+		return hostErr(host, err)
 	}
 	st, _ := os.Stdin.Stat()
 	interactive := st != nil && st.Mode()&os.ModeCharDevice != 0
-	where := "this machine"
-	if server != "" {
-		where = strings.TrimPrefix(server, "http://")
-	}
-	fmt.Fprintf(os.Stderr, "lai: %s on %s; /reset clears the conversation, /exit (or Ctrl-D) ends it\n", key, where)
-	return chatREPL(c, base, key, os.Stdin, os.Stdout, os.Stderr, interactive)
-}
-
-// ensureLocalServer makes sure a server answers on :15240; when none runs it starts `lai serve <model>`
-// (output in ~/.cache/lai/serve.log) and waits until it is healthy. lai stop ends it.
-func ensureLocalServer(reg *Registry, home, key string, info io.Writer) error {
-	if who := realEnv().PortOwner(portChat); who != "" {
-		fmt.Fprintf(info, "lai: using %s on :%d (model %s)\n", who, portChat, runningModel())
-		return nil
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	fmt.Fprintf(info, "lai: no server on :%d, starting lai serve %s (lai stop ends it)\n", portChat, key)
-	cmd := exec.Command(exe, "serve", key)
-	logf := filepath.Join(home, ".cache", "lai", "serve.log")
-	os.MkdirAll(filepath.Dir(logf), 0o755)
-	if f, err := os.OpenFile(logf, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644); err == nil {
-		defer f.Close()
-		cmd.Stdout, cmd.Stderr = f, f
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	done := make(chan struct{})
-	go func() { cmd.Wait(); close(done) }()
-	if err := waitHealthy(fmt.Sprintf("http://127.0.0.1:%d", portChat), healthTimeout, time.Second, done); err != nil {
-		return fmt.Errorf("lai serve %s: %w (see %s)", key, err, logf)
-	}
-	return nil
+	fmt.Fprintf(os.Stderr, "lai: %s on %s; /reset clears the conversation, /exit (or Ctrl-D) ends it\n", key, host.Name)
+	return chatREPL(c, host, key, os.Stdin, os.Stdout, os.Stderr, interactive)
 }
 
 // chatREPL reads lines from in until EOF or /exit, keeping the conversation; /reset forgets it.
-func chatREPL(c *http.Client, base, model string, in io.Reader, out, info io.Writer, interactive bool) error {
+func chatREPL(c *http.Client, host HostEntry, model string, in io.Reader, out, info io.Writer, interactive bool) error {
 	var history []message
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 1<<20), 8<<20)
@@ -156,9 +74,9 @@ func chatREPL(c *http.Client, base, model string, in io.Reader, out, info io.Wri
 			continue
 		}
 		history = append(history, message{"user", line})
-		answer, err := streamChat(c, base, model, history, out, info)
+		answer, err := streamChat(c, host.URL, model, history, out, info)
 		if err != nil {
-			fmt.Fprintln(info, "lai:", err)
+			fmt.Fprintln(info, "lai:", hostErr(host, err))
 			history = history[:len(history)-1] // the failed question is not part of the conversation
 			continue
 		}
@@ -173,7 +91,7 @@ func streamChat(c *http.Client, base, model string, msgs []message, out, info io
 	body, _ := json.Marshal(map[string]any{"model": model, "messages": msgs, "stream": true})
 	resp, err := c.Post(base+"/v1/chat/completions", "application/json", bytes.NewReader(body))
 	if err != nil {
-		return "", err
+		return "", reach(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

@@ -1,4 +1,5 @@
-// lai runs local chat (llama.cpp) and image (ComfyUI) models on an Apple Silicon Mac.
+// lai runs local chat (llama.cpp, Strata, Betelgeuse) and image (ComfyUI) models: every machine that has the
+// hardware runs `lai server`, every other command is a client of the servers in ~/.config/lai/hosts.toml.
 package main
 
 import (
@@ -7,29 +8,27 @@ import (
 	"os"
 )
 
-const usage = `lai: local chat and image models
+const usage = `lai: run chat and image models on your own machines
 
-use
-  lai chat <model> ["question"] [--pc | --local]     ask one question, or talk (no question: /reset, /exit)
-  lai img "prompt" [--model klein|zimage --w N --h N --steps N --seed N --no-open] [--local]
-                                                     picture: the PC makes it (host.toml server), or --local
+use (client: talks to a server over HTTP; -H <name|url> picks the host, else $LAI_HOST, else the default host)
+  lai chat <model> ["question"] [-H host]            ask one question, or talk (no question: /reset, /exit)
+  lai img "prompt" [--model M --w N --h N --steps N --seed N --no-open] [-H host]
+                                                     picture, saved to ~/Pictures/lai
 manage
-  lai models                                         every model: where it runs, downloaded here / on the PC, OpenCode id (also: list)
-  lai pull <model>                                   download and verify sha256 (on this machine; on the PC run it there)
-  lai load <model> [--engine E] | unload             warm up / free the model on the PC (OpenCode pc/... loads it on its first request)
-  lai bench <model> [--local]                        tok/s or s/image
-  lai status [--local]                               this machine, then the PC: what is loaded, idle timer, free memory
-  lai stop                                           stop what lai started on this machine
-machines
-  lai serve <model> [--ctx N] [--port N] [-- llama-server args]   API server on :15240 for OpenCode local/...
-  lai image [-- ComfyUI args]                        ComfyUI on :8188 + prompt page on :8189 (Mac)
-  lai server [--listen addr]                         serve chat and pictures on the tailnet :15240 (the PC)
-  lai setup [--dry-run] [--server] [--image]         set up this machine, idempotent (--server: Windows autostart, --image: Windows ComfyUI)
+  lai models                                         every model, one column per host (ready, downloaded, -, ? offline), OpenCode ids
+  lai status                                         every host: loaded model, idle timer, free memory
+  lai pull <model> [-H host]                         the host downloads and verifies the files (progress streams back)
+  lai load <model> [--engine E] [-H host] | lai unload [-H host]   warm up / free the GPU
+  lai bench <model> [-H host]                        tok/s or s/image
+  lai host ls | add <name> <url> | rm <name> | use <name>          the servers this machine talks to (hosts.toml)
+server (the machine that runs the models)
+  lai server [--listen tailscale|addr]               the daemon on 127.0.0.1:15240 (or the tailnet / an address); no API key
+  lai setup [--dry-run] [--server] [--image] [--listen addr]       install what a server needs; --server: start it at boot/login
 
 examples
-  lai chat cyber "explain this stack trace"          answers from the PC when cyber runs there, else from the Mac
-  lai chat uncensored --local                        a conversation with the Mac's own model
-  lai img "a lighthouse at dusk"                     picture from the PC
+  lai server &                                       this machine runs models; lai host add gpu-box http://192.168.1.20:15240 for another
+  lai chat cyber "explain this stack trace"          answers from the host that has cyber
+  lai img "a lighthouse at dusk" -H gpu-box
 `
 
 type command struct {
@@ -38,19 +37,16 @@ type command struct {
 
 var commands = map[string]command{
 	"chat":   {runChat},
-	"serve":  {runServe},
+	"img":    {runImg},
 	"models": {runModels},
-	"image":  {runImage},
-	"img":    {routed(runImg, remoteImg)},
-	"stop":   {runStop},
-	"status": {runStatusBoth},
-	"load":   {remoteOnly("load", remoteLoad)},
-	"unload": {remoteOnly("unload", remoteUnload)},
-	"server": {runServer},
-	"list":   {runModels},
+	"status": {runStatus},
 	"pull":   {runPull},
+	"load":   {runLoad},
+	"unload": {runUnload},
+	"bench":  {runBench},
+	"host":   {runHost},
+	"server": {runServer},
 	"setup":  {runSetup},
-	"bench":  {routed(runBench, remoteBench)},
 }
 
 func main() {

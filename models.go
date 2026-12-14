@@ -1,41 +1,50 @@
 package main
 
 import (
+	"errors"
+	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
-	"runtime"
 	"strings"
+	"sync"
 	"text/tabwriter"
-	"time"
 )
 
-// ModelInfo is one entry of GET /lai/models: a registry key this server can run, and what it holds.
+// ModelInfo is one entry of GET /lai/models: a model this server can run (name = registry key), and what it holds.
 type ModelInfo struct {
 	Key        string `json:"key"`
 	Kind       string `json:"kind"` // chat or image
 	Downloaded bool   `json:"downloaded"`
 	Loaded     bool   `json:"loaded"`
 	Engine     string `json:"engine,omitempty"` // chat: the engine it runs on here
+	Vision     bool   `json:"vision,omitempty"` // chat: the engine reads pictures
 }
 
-// serverModels lists what this server can run (chat models with settings for a PC engine, picture models it
-// makes), whether their files are on disk (only the files that engine needs) and which one is loaded.
+// serverModels lists what a server with this engine and GPU can run: chat models with settings for its engine
+// (under the name that engine resolves, e.g. uncensored for the strata build uncensored-gsq), picture models
+// whose ComfyUI layout it has; whether their files are on disk (only the files that engine needs) and which
+// one is loaded.
 func serverModels(reg *Registry, host Host, st Status) []ModelInfo {
 	var out []ModelInfo
 	for _, k := range sortedKeys(reg.Chat) {
-		run, ok := reg.pcRun(k, host.Engine)
-		if !ok {
+		if reg.isVariant(k) { // a build another model names: it shows up under that name
+			continue
+		}
+		run, err := reg.serverRun(k, host.Engine, host.GPU)
+		if err != nil {
 			continue
 		}
 		have, total := countFiles(run.files())
-		out = append(out, ModelInfo{Key: k, Kind: kindChat, Downloaded: have == total, Engine: run.Engine,
-			Loaded: st.State == stReady && st.Kind == kindChat && st.Model == k})
+		out = append(out, ModelInfo{Key: k, Kind: kindChat, Downloaded: have == total, Engine: run.Engine, Vision: run.Cfg.Vision,
+			Loaded: st.State == stReady && st.Kind == kindChat && st.Model == run.Key})
 	}
 	for _, k := range sortedKeys(reg.Image) {
 		im := reg.Image[k]
-		if !im.serverImage() {
+		if !im.imageRunnable(host.GPU) {
 			continue
 		}
 		var paths []string
@@ -61,169 +70,146 @@ func countFiles(paths []string) (have, total int) {
 	return have, len(paths)
 }
 
-func fileState(paths []string) string {
-	have, total := countFiles(paths)
-	switch {
-	case have == total:
-		return "downloaded"
-	case have > 0:
-		return fmt.Sprintf("partial (%d/%d files)", have, total)
-	}
-	return "not downloaded"
+// hostModels is what one host answered to GET /lai/models.
+type hostModels struct {
+	Host   HostEntry
+	Models map[string]ModelInfo
+	Err    error // not nil: the host did not answer
 }
 
-// hereFiles are the files `key` needs on this machine, ok=false when it does not run here.
-// Mac: llamacpp chat models and the Mac's ComfyUI models. Anywhere else (the PC): models with PC
-// engine settings and the picture models lai server makes.
-func (reg *Registry) hereFiles(key string, mac bool, hostEngine string) ([]string, bool) {
-	if im, ok := reg.Image[key]; ok {
-		if im.serverImage() == mac {
-			return nil, false
-		}
-		var paths []string
-		for _, f := range im.Files {
-			paths = append(paths, im.filePath(f))
-		}
-		return paths, true
-	}
-	if mac {
-		if !reg.runsOnMac(key) {
-			return nil, false
-		}
-		run, err := reg.Run(key, "llamacpp")
-		return run.files(), err == nil
-	}
-	if !reg.Chat[key].ownPC() {
-		return nil, false
-	}
-	run, ok := reg.pcRun(key, hostEngine)
-	return run.files(), ok
-}
-
-// todoModels lists, in registry order, the models this machine still has to pull.
-func (reg *Registry) todoModels(mac bool, hostEngine string) []string {
-	var out []string
-	for _, it := range reg.Items() {
-		if paths, ok := reg.hereFiles(it.Key, mac, hostEngine); ok {
-			if have, total := countFiles(paths); have < total {
-				out = append(out, it.Key)
+func fetchAll(hosts []HostEntry) []hostModels {
+	out := make([]hostModels, len(hosts))
+	var wg sync.WaitGroup
+	for i, h := range hosts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			out[i] = hostModels{Host: h}
+			ms, err := fetchModels(h)
+			if err != nil {
+				out[i].Err = err
+				return
 			}
-		}
+			out[i].Models = map[string]ModelInfo{}
+			for _, m := range ms {
+				out[i].Models[m.Key] = m
+			}
+		}()
 	}
+	wg.Wait()
 	return out
 }
 
-// fetchPCModels asks the server what it has; the second result is "" or the note to print under the table.
-func fetchPCModels(server string) (map[string]ModelInfo, string) {
-	var v struct{ Models []ModelInfo }
-	if err := call(&http.Client{Timeout: 10 * time.Second}, "GET", server+"/lai/models", nil, &v); err != nil {
-		if strings.Contains(err.Error(), "HTTP 404") {
-			return nil, "pc: online but too old for lai models (update lai there)"
-		}
-		return nil, "pc: offline"
-	}
-	m := map[string]ModelInfo{}
-	for _, mi := range v.Models {
-		m[mi.Key] = mi
-	}
-	return m, ""
-}
-
+// runModels is `lai models`: one row per model, one column per host.
 func runModels(reg *Registry, home string, args []string) error {
-	host, err := LoadHost(home)
+	fs := flag.NewFlagSet("models", flag.ContinueOnError)
+	h := hostFlag(fs)
+	pos, err := parseMixed(fs, args)
 	if err != nil {
 		return err
 	}
-	server, _ := pickServer(host, args)
-	var pc map[string]ModelInfo
-	note := ""
-	if server != "" {
-		pc, note = fetchPCModels(server)
+	if len(pos) != 0 {
+		return fmt.Errorf("usage: lai models [-H host]")
 	}
-	printModels(os.Stdout, reg, host, server != "", pc, note, runtime.GOOS == "darwin")
+	set, err := LoadHosts(home)
+	if err != nil {
+		return err
+	}
+	hosts := set.List
+	if one, ok, err := set.explicit(*h); err != nil {
+		return err
+	} else if ok {
+		hosts = []HostEntry{one}
+	}
+	printModels(os.Stdout, reg, fetchAll(hosts))
 	return nil
 }
 
-// printModels writes the table: where each model runs, what this machine and the PC have, how OpenCode names it.
-// pc is nil when the PC is not asked (hasServer false) or did not answer (note says why).
-func printModels(w io.Writer, reg *Registry, host Host, hasServer bool, pc map[string]ModelInfo, note string, mac bool) {
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "MODEL\tKIND\tRUNS ON\tHERE\tPC\tOPENCODE")
-	var keys []string
-	for _, k := range sortedKeys(reg.Chat) {
-		if !reg.pcTarget(k) { // a PC build named by another model shows up under that name
-			keys = append(keys, k)
-		}
+// offlineLine is the one line for a host that did not answer; a server on this machine gets the hint how to start one.
+func offlineLine(r hostModels) string {
+	var off offlineError
+	if u, err := url.Parse(r.Host.URL); err == nil && errors.As(r.Err, &off) && isLoopback(u.Hostname()) {
+		return fmt.Sprintf("%s: no server at %s: start one with: lai server", r.Host.Name, u.Host)
 	}
-	keys = append(keys, sortedKeys(reg.Image)...)
-	for _, k := range keys {
-		kind, runs := "image", []string{}
-		if _, ok := reg.Chat[k]; ok {
-			kind = "chat"
-		}
-		if reg.runsOnMac(k) {
-			runs = append(runs, "mac")
-		}
-		if reg.runsOnPC(k) {
-			runs = append(runs, "pc")
-		}
-		here := "-"
-		if paths, ok := reg.hereFiles(k, mac, host.Engine); ok {
-			here = fileState(paths)
-		} else if kind == "chat" && !mac && reg.Chat[k].PC != "" { // the PC itself: the name runs its build
-			if paths, ok := reg.hereFiles(reg.Chat[k].PC, false, host.Engine); ok {
-				here = fileState(paths)
-			}
-		}
-		pcCol := "-"
-		if hasServer && reg.runsOnPC(k) {
-			pcCol = "?"
-			if mi, ok := pc[reg.pcKey(k)]; ok {
-				pcCol = "not downloaded"
-				if mi.Downloaded {
-					pcCol = "downloaded"
-				}
-				if mi.Loaded {
-					pcCol = "ready (loaded)"
-				}
-			}
-		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", k, kind, strings.Join(runs, ", "), here, pcCol, strings.Join(opencodeCol(reg, k), ", "))
-	}
-	tw.Flush()
-	if note != "" {
-		fmt.Fprintln(w, note)
-	}
+	return hostErr(r.Host, r.Err).Error()
 }
 
-// opencodeCol is how a model is reached: the OpenCode ids lai setup writes, or the lai img line for pictures.
-func opencodeCol(reg *Registry, k string) []string {
-	var out []string
-	if c, ok := reg.Chat[k]; ok {
-		if reg.runsOnMac(k) && c.OpencodeID != "" {
-			out = append(out, "local/"+c.OpencodeID)
-		}
-		if reg.runsOnPC(k) {
-			id := c.OpencodeID
-			if id == "" {
-				id = k
-			}
-			s := "pc/" + id
-			if reg.Chat[reg.pcKey(k)].Engines["strata"].Vision {
-				s += " (+images)"
-			}
-			out = append(out, s)
-		}
-		return out
+func isLoopback(host string) bool {
+	if host == "localhost" {
+		return true
 	}
-	im := reg.Image[k]
-	switch {
-	case !im.serverImage():
-		out = append(out, "lai img --local")
-	case k == defaultImageModel:
-		out = append(out, "lai img (default on pc)")
-	default:
-		out = append(out, "lai img --model "+k)
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// printModels writes the table: the model's kind, what each host has (ready = loaded, downloaded, not downloaded,
+// - = it cannot run it, ? = the host did not answer) and how to reach it (the OpenCode ids lai setup writes, or the lai img line).
+// Hosts that did not answer get one line under the table; when none answered there is no table.
+func printModels(w io.Writer, reg *Registry, results []hostModels) {
+	var notes []string
+	online := 0
+	for _, r := range results {
+		if r.Err != nil {
+			notes = append(notes, offlineLine(r))
+		} else {
+			online++
+		}
 	}
-	return out
+	if online > 0 {
+		tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+		head := "MODEL\tKIND"
+		for _, r := range results {
+			head += "\t" + strings.ToUpper(r.Host.Name)
+		}
+		fmt.Fprintln(tw, head+"\tOPENCODE")
+		var keys []string
+		for _, k := range sortedKeys(reg.Chat) {
+			if !reg.isVariant(k) {
+				keys = append(keys, k)
+			}
+		}
+		keys = append(keys, sortedKeys(reg.Image)...)
+		for _, k := range keys {
+			kind := "image"
+			if _, ok := reg.Chat[k]; ok {
+				kind = "chat"
+			}
+			row := k + "\t" + kind
+			var reach []string
+			for _, r := range results {
+				cell := "-"
+				mi, has := r.Models[k]
+				switch {
+				case r.Err != nil:
+					cell = "?"
+				case has && mi.Loaded:
+					cell = "ready (loaded)"
+				case has && mi.Downloaded:
+					cell = "downloaded"
+				case has:
+					cell = "not downloaded"
+				}
+				row += "\t" + cell
+				if has && kind == "chat" {
+					id := reg.Chat[k].OpencodeID
+					if id == "" {
+						id = k
+					}
+					s := r.Host.Name + "/" + id
+					if mi.Vision {
+						s += " (+images)"
+					}
+					reach = append(reach, s)
+				}
+			}
+			if kind == "image" {
+				reach = []string{"lai img --model " + k}
+			}
+			fmt.Fprintf(tw, "%s\t%s\n", row, strings.Join(reach, ", "))
+		}
+		tw.Flush()
+	}
+	for _, n := range notes {
+		fmt.Fprintln(w, n)
+	}
 }
